@@ -10,6 +10,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.catalogue import router as catalogue_router
+from app.api.chat import router as chat_router
 from app.api.credits import router as credits_router
 from app.api.health import router
 from app.auth.accounts import AccountHooks
@@ -91,6 +92,7 @@ def create_app(
         openapi_url="/openapi.json" if config.environment == "local" else None,
         redirect_slashes=False,
     )
+    app.state.chat_timeout = config.chat_timeout_seconds
     app.state.readiness_timeout = config.readiness_timeout
     if config.auth is not None:
         app.add_middleware(
@@ -99,7 +101,7 @@ def create_app(
             allow_credentials=True,
             allow_methods=["GET", "POST", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "X-Dialo-CSRF", "X-Request-ID"],
-            expose_headers=["X-Request-ID"],
+            expose_headers=["X-Request-ID", "X-Dialo-Inference-ID"],
         )
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
@@ -110,5 +112,6 @@ def create_app(
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(catalogue_router)
+    app.include_router(chat_router)
     app.include_router(credits_router)
     return app

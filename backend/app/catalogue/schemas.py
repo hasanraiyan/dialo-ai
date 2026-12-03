@@ -1,10 +1,10 @@
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal, localcontext
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 PublicID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")]
 UpstreamID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")]
@@ -14,6 +14,8 @@ Money = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=10)]
 
 class Capability(StrEnum):
     CHAT = "chat"
+    CHAT_TOOLS = "chat_tools"
+    CHAT_IMAGE_INPUT = "chat_image_input"
     LIVE = "live"
     IMAGE = "image"
 
@@ -34,6 +36,7 @@ class RequestLimits(Input):
     max_input_tokens: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     max_images: int | None = Field(default=None, gt=0)
+    image_input_token_ceiling: int | None = Field(default=None, gt=0)
     max_session_seconds: int | None = Field(default=None, gt=0)
 
 
@@ -50,6 +53,17 @@ class ModelConfig(Input):
     capabilities: frozenset[Capability] = Field(min_length=1)
     limits: RequestLimits
     enabled: bool = False
+
+    @model_validator(mode="after")
+    def valid_chat_features(self) -> Self:
+        features = {Capability.CHAT_TOOLS, Capability.CHAT_IMAGE_INPUT}
+        if features & self.capabilities and Capability.CHAT not in self.capabilities:
+            raise ValueError("Chat features require the chat capability.")
+        if Capability.CHAT_IMAGE_INPUT in self.capabilities and (
+            self.limits.max_images is None or self.limits.image_input_token_ceiling is None
+        ):
+            raise ValueError("Chat images require an image count and token ceiling.")
+        return self
 
 
 class Price(Input):

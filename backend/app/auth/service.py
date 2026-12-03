@@ -137,7 +137,9 @@ class AuthService:
             return self._issue(db, session, now)
 
     async def authenticate(self, db: AsyncSession, token: str) -> Principal:
-        identity = self.tokens.verify_access(token)
+        return await self.authenticate_identity(db, self.tokens.verify_access(token))
+
+    async def authenticate_identity(self, db: AsyncSession, identity: AccessIdentity) -> Principal:
         async with db.begin():
             row = (
                 await db.execute(
