@@ -1,0 +1,123 @@
+# Dialo
+
+An AI-native Android dialer and multimodal personal assistant built with Kotlin and Jetpack Compose.
+
+Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android's system assistant role (`ROLE_ASSISTANT`), combining traditional telephony with live AI call screening/takeover, real-time voice conversations with an animated Sakura avatar, an encrypted virtual file system for personal memory, and a policy-gated device tool gateway.
+
+---
+
+## Repository Structure
+
+```text
+dialo/
+├── android-companion/   # Android application (Gradle / Kotlin / Jetpack Compose)
+├── backend/             # Reserved for backend services
+└── LICENSE              # Apache License 2.0
+```
+
+---
+
+## Features
+
+### 1. Full Android Dialer & In-Call UI
+- **Default Phone App (`ROLE_DIALER`)**: Implements `InCallService` (`DialerInCallService`) with a custom `InCallActivity`, incoming call screen, keypad, smart dial, recents, contacts, call details, blocked numbers, voicemail, and call recordings.
+- **Encrypted Call Records**: Call transcripts, notes, and outcomes are sealed locally using Android Keystore AES-256-GCM (`SecretStore`).
+
+### 2. AI Call Screening & Live Call Takeover
+- **Live AI Call Handling (`AiCallSession`)**: Hand over an active or incoming call to a live voice model that listens to the caller, speaks into the call, maintains a per-call scratchpad, and flags items for the user.
+- **Strict Tool Isolation**: SIM call AI tools (`note`, `set_caller`, `set_outcome`, `flag_for_user`, `end_call`) are isolated inside `AiCallSession` and never exposed to the general assistant tool registry.
+- **Automation & Personas**: Configurable call-handling rules, default instructions, never-AI number lists, and custom personas (`AiAutomation`, `AiPersona`).
+- **PC-Free Wireless Debugging Audio Helper**: Pairs directly with the device's own Wireless Debugging ADB daemon via `libadb-android` (`SelfAdb`, `PairingFlow`, `HelperControl`) to start the local shell-UID audio helper on `127.0.0.1:8799` for call audio capture/injection without a PC.
+
+### 3. Multimodal Assistant (Chat & Real-Time Voice)
+- **Multi-Provider Support (`AiStore`, `AiApi`)**:
+  - **Google Gemini** (`https://generativelanguage.googleapis.com`) — Gemini Live (`bidiGenerateContent`), chat, and image models
+  - **OpenAI** (`https://api.openai.com/v1`) — Realtime, GPT chat, and image models
+  - **OpenAI-Compatible** — Any custom HTTPS endpoint
+- **Keystore-Backed Secrets**: API keys are encrypted at rest with a hardware-backed/Android Keystore key (`SecretStore`).
+- **Rich Chat UI**: Streaming responses with Markdown, tables, strikethrough, LaTeX (`Markwon`), code highlighting, camera/library image attachments, and image generation/editing (`ImageService`).
+- **Sakura Voice Avatar**: Real-time voice sessions (`DialoVoiceSession`, `GeminiLiveClient`) drive an animated Sakura avatar (`SakuraRigLayers`, `SakuraPcmAnalysis`, `assets/voice_avatar/`) with PCM audio lip-sync, idle motion, facial expressions, and reactions.
+
+### 4. System Assistant Integration (`ROLE_ASSISTANT`)
+- Implements Android's `VoiceInteractionService` (`DialoAssistantService`, `DialoSessionService`, `DialoRecognitionService`).
+- Triggered on demand without local wake-word detection, always-on microphone capture, or underlying screen/view-hierarchy scraping.
+
+### 5. Encrypted Virtual File System & Personal Memory
+- **Unified VFS (`VirtualFileSystem`)**: Exposes `/user/` (personal memory), `/workspace/` (thread workspace), and authorized `/library/` paths.
+- **Tink Streaming Encryption**: Backed by `EncryptedFileStore` using Google Tink `StreamingAead` and Android Keystore keys.
+- **Policy-Gated Memory**: Personal memory reads/writes are authorized per turn via `PersonalMemoryPolicy`.
+
+### 6. Central Tool Registry & Discovery Gateway
+Tools are registered in `DefaultToolRegistry` and exposed through `ToolDiscoveryGateway` with runtime scoping (`CHAT`, `VOICE`, `BOTH`), argument validation (`StrictJson`), token budgeting (`ToolBudget`), and risk/approval policies across 12 tool groups:
+
+| Group ID | Domain |
+| --- | --- |
+| `filesystem` | Sandboxed VFS operations (`ls`, `glob`, `grep`, `read_file`, `write_file`, `edit_file`, `delete_file`, `present_file`) |
+| `phone` | Call history, contacts, SMS composition, and AI call preparation |
+| `call_assistant` | Automation rules, personas, default instructions, and never-AI numbers |
+| `internet` | Web search and weather forecasts |
+| `avatar` | Sakura avatar expressions and reactions |
+| `image` | Image generation and editing |
+| `calendar` | Device calendar read/write via `CalendarRepository` |
+| `notifications` | Notification intelligence via `NotificationListener` |
+| `apps` | Installed app discovery and launching |
+| `alarms` | Alarm and timer intents |
+| `navigation` | Geo and navigation intents |
+| `device` | Device actions and intent execution |
+
+---
+
+## Tech Stack
+
+- **Language**: Kotlin `1.9.24` (JVM 17)
+- **UI**: Jetpack Compose (BOM `2024.09.03`), Material 3, Markwon `4.6.2`
+- **Build**: Android Gradle Plugin `8.5.2`, Gradle `9.6.0`
+- **SDK**: `minSdk = 26`, `targetSdk = 34`, `compileSdk = 34`
+- **Networking**: OkHttp `4.12.0`
+- **Camera**: CameraX `1.3.4`
+- **Security / Crypto**: Google Tink (`tink-android:1.24.0`), Android Keystore, BouncyCastle, Conscrypt
+- **On-Device ADB**: `libadb-android:3.1.1`
+
+---
+
+## Building & Testing
+
+All Android project files live in `android-companion/`.
+
+### Prerequisites
+- JDK 17
+- Android SDK (Platform 34)
+
+### Build Debug APK
+```bash
+cd android-companion
+./gradlew assembleDebug
+```
+On Windows PowerShell:
+```powershell
+cd android-companion
+.\gradlew.bat assembleDebug
+```
+
+### Run Unit Tests
+```bash
+cd android-companion
+./gradlew testDebugUnitTest
+```
+
+### Release Signing
+Release builds read signing configuration from environment variables when `ANDROID_KEYSTORE_PATH` is set and points to a valid keystore:
+- `ANDROID_KEYSTORE_PATH`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+Optional version overrides via Gradle properties or environment variables:
+- `versionCode` / `ANDROID_VERSION_CODE`
+- `versionName` / `ANDROID_VERSION_NAME`
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
