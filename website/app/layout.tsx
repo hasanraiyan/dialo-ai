@@ -19,9 +19,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Dialo Cloud — Website Foundation & Design System",
-  description:
-    "Managed external AI inference companion portal for Dialo Android. Phase 11A foundation and design system.",
+  metadataBase: new URL("https://dialo.hasanraiyan.me"),
+  title: { default: "Dialo", template: "%s | Dialo" },
+  description: "Dialo is a native Android assistant and SIM dialer.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

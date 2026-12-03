@@ -6,8 +6,16 @@ export interface NavItem {
 
 export const PUBLIC_NAV_ITEMS: ReadonlyArray<NavItem> = [
   { href: "/", label: "Overview" },
-  { href: "/dashboard", label: "User Dashboard" },
-  { href: "/admin", label: "Admin Console" },
+  { href: "/features", label: "Features" },
+  { href: "/cloud", label: "Cloud and BYOK" },
+  { href: "/docs", label: "Docs" },
+  { href: "/download", label: "Beta access" },
+];
+
+export const PUBLIC_FOOTER_ITEMS: ReadonlyArray<NavItem> = [
+  { href: "/privacy", label: "Privacy" },
+  { href: "/terms", label: "Terms" },
+  { href: "/support", label: "Support" },
 ];
 
 export const USER_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [

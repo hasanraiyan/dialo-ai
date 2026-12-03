@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 import { Menu } from "lucide-react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -15,7 +14,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { PUBLIC_NAV_ITEMS } from "@/lib/navigation";
+import { PUBLIC_FOOTER_ITEMS, PUBLIC_NAV_ITEMS } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 export interface PublicShellProps {
@@ -42,14 +41,11 @@ export function PublicShell({ children }: PublicShellProps) {
               href="/"
               className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
             >
-              <span className="inline-flex size-7 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
+              <span aria-hidden="true" className="inline-flex size-7 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
                 D
               </span>
-              <span>Dialo Cloud</span>
+              <span>Dialo</span>
             </Link>
-            <Badge variant="secondary" className="hidden sm:inline-flex">
-              Phase 11A Foundation
-            </Badge>
           </div>
 
           <nav
@@ -95,7 +91,7 @@ export function PublicShell({ children }: PublicShellProps) {
                 />
                 <SheetContent side="right" className="w-72">
                   <SheetHeader>
-                    <SheetTitle>Dialo Cloud</SheetTitle>
+                    <SheetTitle>Dialo navigation</SheetTitle>
                   </SheetHeader>
                   <nav
                     aria-label="Mobile navigation"
@@ -128,16 +124,20 @@ export function PublicShell({ children }: PublicShellProps) {
         </div>
       </header>
 
-      <main id="main-content" className="flex-1">
+      <main id="main-content" tabIndex={-1} className="flex-1 scroll-mt-16">
         {children}
       </main>
 
       <footer className="border-t border-border bg-muted/20 py-6">
-        <div className="dialo-container flex flex-col items-start justify-between gap-3 text-xs text-muted-foreground sm:flex-row sm:items-center">
-          <p>
-            Dialo Cloud — Website Foundation &amp; Design System (Mock Mode)
-          </p>
-          <p>No live backend requests, web chat, or payment UI in Phase 11A.</p>
+        <div className="dialo-container flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+          <p>Dialo for Android</p>
+          <nav aria-label="Footer navigation" className="flex flex-wrap gap-4">
+            {PUBLIC_FOOTER_ITEMS.map(({ href, label }) => (
+              <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className="hover:text-foreground hover:underline">
+                {label}
+              </Link>
+            ))}
+          </nav>
         </div>
       </footer>
     </div>
