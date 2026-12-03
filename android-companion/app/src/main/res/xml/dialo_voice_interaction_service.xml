@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.simaigateway.companion.dialer.systemassistant.DialoSessionService"
+    android:recognitionService="com.simaigateway.companion.dialer.systemassistant.DialoRecognitionService"
+    android:settingsActivity="com.simaigateway.companion.dialer.DialerActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="false" />

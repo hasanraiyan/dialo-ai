@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Audio Lab: developer test screen -->
+        <activity
+            android:name=".lab.AudioLabActivity"
+            android:exported="true"
+            android:label="Dialo Audio Lab" />
+    </application>
+</manifest>

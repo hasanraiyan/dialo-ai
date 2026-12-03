@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="seed_primary">#5FD4C9</color>
+    <color name="seed_on_primary">#00201E</color>
+    <color name="seed_primary_container">#0F4F4C</color>
+    <color name="seed_on_primary_container">#C6EBE7</color>
+    <color name="seed_secondary">#B0CBCE</color>
+    <color name="seed_secondary_container">#22333A</color>
+    <color name="seed_on_secondary_container">#DDE6E7</color>
+    <color name="seed_tertiary">#FFB68A</color>
+    <color name="seed_surface">#0C1416</color>
+    <color name="seed_on_surface">#E3ECEC</color>
+
+    <color name="bubble_user">#12504C</color>
+    <color name="on_bubble_user">#D5F5F1</color>
+    <color name="bubble_ai">#1C2A2D</color>
+    <color name="on_bubble_ai">#E3ECEC</color>
+
+    <color name="status_ok">#66BB6A</color>
+    <color name="status_busy">#FFD54F</color>
+    <color name="status_off">#90A4AE</color>
+    <color name="status_bad">#EF5350</color>
+    <color name="log_bg">#131D20</color>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dialo palette: cool paper, ink, deep teal. -->
+    <color name="seed_primary">#0B6E6E</color>
+    <color name="seed_on_primary">#FFFFFF</color>
+    <color name="seed_primary_container">#C6EBE7</color>
+    <color name="seed_on_primary_container">#00201E</color>
+    <color name="seed_secondary">#4A6366</color>
+    <color name="seed_secondary_container">#DDE6E7</color>
+    <color name="seed_on_secondary_container">#0E1B1F</color>
+    <color name="seed_tertiary">#B3541E</color>
+    <color name="seed_surface">#F4F7F7</color>
+    <color name="seed_on_surface">#0E1B1F</color>
+
+    <!-- Chat bubbles -->
+    <color name="bubble_user">#0B6E6E</color>
+    <color name="on_bubble_user">#FFFFFF</color>
+    <color name="bubble_ai">#E1E9EA</color>
+    <color name="on_bubble_ai">#0E1B1F</color>
+
+    <!-- Semantic status colors -->
+    <color name="status_ok">#2E7D32</color>
+    <color name="status_busy">#F9A825</color>
+    <color name="status_off">#78909C</color>
+    <color name="status_bad">#C62828</color>
+    <color name="log_bg">#E9EFF0</color>
+</resources>
