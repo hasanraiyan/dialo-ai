@@ -2,6 +2,7 @@ export interface NavItem {
   href: string;
   label: string;
   description?: string;
+  group?: string;
 }
 
 export const PUBLIC_NAV_ITEMS: ReadonlyArray<NavItem> = [
@@ -19,10 +20,18 @@ export const PUBLIC_FOOTER_ITEMS: ReadonlyArray<NavItem> = [
 ];
 
 export const USER_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [
-  { href: "/dashboard", label: "Account Overview" },
-  { href: "/dashboard#credits", label: "Credits & Quotas" },
-  { href: "/dashboard#history", label: "Cloud History" },
-  { href: "/", label: "Back to Public Site" },
+  { href: "/dashboard", label: "Overview", group: "Workspace" },
+  { href: "/dashboard/credits", label: "Credits", group: "Workspace" },
+  { href: "/dashboard/models", label: "AI Models", group: "Workspace" },
+  { href: "/dashboard/usage", label: "Usage", group: "Activity" },
+  { href: "/dashboard/transactions", label: "Transactions", group: "Activity" },
+  { href: "/dashboard/conversations", label: "Conversations", group: "Activity" },
+  { href: "/dashboard/traces", label: "Traces", group: "Activity" },
+  { href: "/dashboard/profile", label: "Profile", group: "Account" },
+  { href: "/dashboard/sessions", label: "Sessions", group: "Account" },
+  { href: "/dashboard/preferences", label: "Preferences", group: "Account" },
+  { href: "/dashboard/account", label: "Account", group: "Account" },
+  { href: "/dashboard/sign-in", label: "Sign-in preview", group: "Account" },
 ];
 
 export const ADMIN_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [
