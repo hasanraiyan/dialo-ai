@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
+from app.api.catalogue import router as catalogue_router
 from app.api.health import router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
@@ -16,6 +17,9 @@ from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credentia
 from app.auth.service import AuthService, IdentityVerifier
 from app.auth.tokens import Tokens
 from app.auth.types import IdentityUnavailable, InvalidCredential
+from app.catalogue.adapters import GeminiAdapter, OpenAIAdapter
+from app.catalogue.secrets import Credentials
+from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_validation_error
 from app.core.middleware import RequestMiddleware
@@ -44,9 +48,21 @@ def create_app(
         app.state.database = database
         app.state.auth = None
         try:
-            if config.auth is None:
-                yield
-            else:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(30, connect=5), trust_env=False, follow_redirects=False
+            ) as provider_http:
+                provider_settings = config.provider_settings()
+                app.state.catalogue = Catalogue(
+                    {
+                        "openai": OpenAIAdapter(provider_http, provider_settings),
+                        "gemini": GeminiAdapter(provider_http, provider_settings),
+                    },
+                    Credentials(provider_settings, local=config.environment != "production"),
+                )
+                app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
+                if config.auth is None:
+                    yield
+                    return
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
                 ) as http:
@@ -86,4 +102,5 @@ def create_app(
     app.add_exception_handler(IdentityUnavailable, identity_unavailable)
     app.include_router(router)
     app.include_router(auth_router)
+    app.include_router(catalogue_router)
     return app

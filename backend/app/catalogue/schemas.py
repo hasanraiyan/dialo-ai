@@ -1,0 +1,81 @@
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Annotated
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+PublicID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")]
+UpstreamID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Money = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=10)]
+
+
+class Capability(StrEnum):
+    CHAT = "chat"
+    LIVE = "live"
+    IMAGE = "image"
+
+
+class UsageUnit(StrEnum):
+    INPUT_TOKEN = "input_token"  # noqa: S105 - metering unit
+    OUTPUT_TOKEN = "output_token"  # noqa: S105 - metering unit
+    AUDIO_INPUT_SECOND = "audio_input_second"
+    AUDIO_OUTPUT_SECOND = "audio_output_second"
+    IMAGE = "image"
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class RequestLimits(Input):
+    max_input_tokens: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    max_images: int | None = Field(default=None, gt=0)
+    max_session_seconds: int | None = Field(default=None, gt=0)
+
+
+class ProviderConfig(Input):
+    adapter: PublicID
+    display_name: Name
+    secret_ref: str = Field(max_length=300, repr=False)
+    enabled: bool = False
+
+
+class ModelConfig(Input):
+    upstream_id: UpstreamID
+    display_name: Name
+    capabilities: frozenset[Capability] = Field(min_length=1)
+    limits: RequestLimits
+    enabled: bool = False
+
+
+class Price(Input):
+    credits_per_unit: Money
+    provider_cost_usd: Money
+    markup_multiplier: Money
+
+
+class PricingInput(Input):
+    rates: dict[UsageUnit, Price] = Field(min_length=1)
+
+
+class PublicPrice(BaseModel):
+    id: UUID
+    version: int
+    effective_at: datetime
+    credits_per_unit: dict[UsageUnit, Decimal]
+
+
+class PublicModel(BaseModel):
+    id: str
+    upstream_id: str
+    display_name: str
+    provider_id: str
+    provider_name: str
+    capabilities: list[Capability]
+    limits: RequestLimits
+    available: bool = True
+    pricing: PublicPrice

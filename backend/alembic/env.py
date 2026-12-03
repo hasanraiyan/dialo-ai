@@ -6,13 +6,15 @@ from asyncpg import PostgresError
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.auth import models
+from app.auth import models as auth_models  # noqa: F401
+from app.catalogue import models as catalogue_models  # noqa: F401
 from app.core.config import ConfigurationError, load_settings
+from app.db.base import Base
 from app.db.session import create_engine
 
 
 def migrate(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=models.Base.metadata)
+    context.configure(connection=connection, target_metadata=Base.metadata)
     with context.begin_transaction():
         context.run_migrations()
 
@@ -28,9 +30,7 @@ async def migrate_online() -> None:
 
 
 if context.is_offline_mode():
-    context.configure(
-        dialect_name="postgresql", target_metadata=models.Base.metadata, literal_binds=True
-    )
+    context.configure(dialect_name="postgresql", target_metadata=Base.metadata, literal_binds=True)
     with context.begin_transaction():
         context.run_migrations()
 else:
