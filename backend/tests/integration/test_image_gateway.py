@@ -31,6 +31,7 @@ from app.catalogue.schemas import (
 )
 from app.catalogue.service import CatalogueAdmin
 from app.core.config import Settings
+from app.core.identifiers import new_uuid7
 from app.core.logging import JsonFormatter
 from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
@@ -38,6 +39,7 @@ from app.credits.service import Credits
 from app.images.adapter import BILLING_UNITS, OpenAIImages
 from app.images.protocol import DIMENSIONS
 from app.main import create_app
+from app.observability.models import TraceContent, TraceSpan
 from tests.live_fixtures import seed_device
 from tests.postgres_fixtures import alembic
 
@@ -226,6 +228,14 @@ async def test_image_wire_contract_and_verified_settlement(
 ) -> None:
     caplog.set_level("INFO", logger="app.images.service")
     headers = await gateway.headers()
+    trace_id = new_uuid7()
+    parent_span_id = new_uuid7()
+    headers.update(
+        {
+            "X-Dialo-Trace-ID": str(trace_id),
+            "X-Dialo-Parent-Span-ID": str(parent_span_id),
+        }
+    )
     if edit:
         response = await gateway.client.post(
             EDIT,
@@ -254,13 +264,31 @@ async def test_image_wire_contract_and_verified_settlement(
         expected = raster(DIMENSIONS["1536x1024"], "JPEG")
     assert response.status_code == 200, response.text[:300]
     assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-Dialo-Trace-ID"] == str(trace_id)
+    backend_span_id = UUID(response.headers["X-Dialo-Backend-Span-ID"])
     inline = response.json()["data"][0]["b64_json"]
     assert base64.b64decode(inline) == expected
     inference = UUID(response.headers["X-Dialo-Inference-ID"])
+    span = None
+    for _ in range(20):
+        async with gateway.credits.sessions() as db:
+            span = await db.scalar(
+                select(TraceSpan).where(
+                    TraceSpan.id == backend_span_id, TraceSpan.trace_id == trace_id
+                )
+            )
+        if span is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert span is not None
+    assert span.parent_span_id == parent_span_id
+    assert span.correlation_id == inference
+    assert span.source == "backend" and span.status == "ok"
     async with gateway.credits.sessions() as db:
         item = await db.get(Reservation, inference)
         assert item and item.state == "settled" and item.charged == (16 if edit else 13)
         assert item.provider_request_id == "provider-image-reference"
+        assert await db.get(TraceContent, (span.user_id, backend_span_id)) is None
     output = "\n".join(JsonFormatter().format(item) for item in caplog.records)
     assert "image_reserved" in output and str(inference) in output
     assert PROMPT not in output and "image-test-canary" not in output and inline not in output

@@ -31,14 +31,18 @@ class ImageFlight:
         adapter: ImageAdapter,
         key: SecretStr,
         request: ImageRequest,
+        provider: str,
     ) -> None:
         self.credits = credits
         self.user = user
         self.id = request_id
+        self.backend_span_id = new_uuid7()
         self.model = model
         self.adapter = adapter
         self.key = key
         self.request = request
+        self.provider = provider
+        self.started_at = datetime.now(UTC)
         self.started = False
         self.result: ImageResult | None = None
         self.provider_request_id: str | None = None
@@ -116,6 +120,7 @@ async def prepare(
             raise CreditError("unsupported_image_model")
         key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
         model_name = model.upstream_id
+        provider_name = provider.adapter
         seconds = min(duration, model.limits.get("max_session_seconds") or duration)
     request_id = new_uuid7()
     await credits.reserve(
@@ -135,4 +140,6 @@ async def prepare(
         },
     )
     _LOG.info("image_reserved", extra={"inference_id": str(request_id)})
-    return ImageFlight(credits, principal.user.id, request_id, model_name, adapter, key, request)
+    return ImageFlight(
+        credits, principal.user.id, request_id, model_name, adapter, key, request, provider_name
+    )

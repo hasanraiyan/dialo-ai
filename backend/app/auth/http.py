@@ -12,6 +12,8 @@ from app.db.session import get_session
 
 REFRESH_COOKIE = "__Host-dialo_refresh"
 _BODY_LIMIT = 16_384
+_CONVERSATION_BODY_LIMIT = 2_097_152
+_TRACE_BODY_LIMIT = 2_097_152
 
 
 class AuthBodyLimit:
@@ -19,10 +21,22 @@ class AuthBodyLimit:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        method = scope.get("method", "")
+        is_auth_body = method == "POST" and path.startswith("/api/v1/auth/")
+        is_account_deletion = method == "DELETE" and path == "/api/v1/me"
+        is_conversation_upload = method == "POST" and path == "/api/v1/conversations"
+        is_trace_upload = method == "POST" and path == "/api/v1/traces/ingest"
         if scope["type"] == "http" and (
-            (scope["method"] == "POST" and scope["path"].startswith("/api/v1/auth/"))
-            or (scope["method"] == "DELETE" and scope["path"] == "/api/v1/me")
+            is_auth_body or is_account_deletion or is_conversation_upload or is_trace_upload
         ):
+            limit = (
+                _BODY_LIMIT
+                if is_auth_body or is_account_deletion
+                else _CONVERSATION_BODY_LIMIT
+                if is_conversation_upload
+                else _TRACE_BODY_LIMIT
+            )
             size = 0
 
             async def read() -> Message:
@@ -30,7 +44,7 @@ class AuthBodyLimit:
                 message = await receive()
                 if message["type"] == "http.request":
                     size += len(message.get("body", b""))
-                    if size > _BODY_LIMIT:
+                    if size > limit:
                         raise HTTPException(413)
                 return message
 

@@ -25,6 +25,7 @@ from app.credits.wallet import CreditError, clock
 from app.live import service as live_service
 from app.live.protocol import LIVE_UNITS, LiveError, decode, encode
 from app.main import create_app
+from app.observability.models import TraceContent, TraceSpan
 from tests.live_fixtures import (
     AUDIO,
     COMPLETE,
@@ -46,7 +47,16 @@ class Peer:
     def __init__(self, app: FastAPI, token: str | None) -> None:
         self.client: asyncio.Queue[Message] = asyncio.Queue()
         self.server: asyncio.Queue[Message] = asyncio.Queue()
+        self.trace_id = new_uuid7()
+        self.parent_span_id = new_uuid7()
+        self.backend_span_id: UUID | None = None
         headers = [(b"authorization", f"Bearer {token}".encode())] if token is not None else []
+        headers.extend(
+            [
+                (b"x-dialo-trace-id", str(self.trace_id).encode()),
+                (b"x-dialo-parent-span-id", str(self.parent_span_id).encode()),
+            ]
+        )
         scope: Scope = {
             "type": "websocket",
             "asgi": {"version": "3.0", "spec_version": "2.4"},
@@ -73,6 +83,8 @@ class Peer:
         assert start["type"] == "websocket.accept"
         headers = dict(start["headers"])
         assert UUID(headers[b"x-request-id"].decode())
+        assert UUID(headers[b"x-dialo-trace-id"].decode()) == self.trace_id
+        self.backend_span_id = UUID(headers[b"x-dialo-backend-span-id"].decode())
         return UUID(headers[b"x-dialo-inference-id"].decode())
 
     async def payload(self) -> dict[str, object]:
@@ -192,10 +204,28 @@ async def test_audio_tools_interruption_usage_and_clean_close(
         await upstream.inbound.put(encode(COMPLETE))
         assert await peer.payload() == COMPLETE
     assert upstream.closed.is_set()
+    assert peer.backend_span_id is not None
+    span = None
+    for _ in range(20):
+        async with credits.sessions() as db:
+            span = await db.scalar(
+                select(TraceSpan).where(
+                    TraceSpan.id == peer.backend_span_id,
+                    TraceSpan.trace_id == peer.trace_id,
+                )
+            )
+        if span is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert span is not None
+    assert span.parent_span_id == peer.parent_span_id
+    assert span.correlation_id == inference
+    assert span.source == "backend"
     async with credits.sessions() as db:
         row = await db.get(Reservation, inference)
         assert row and row.state == "settled" and row.usage == EXPECTED and row.charged == 39
         assert await db.get(LiveLease, user) is None
+        assert await db.get(TraceContent, (span.user_id, peer.backend_span_id)) is None
 
 
 async def test_denials_never_open_provider(

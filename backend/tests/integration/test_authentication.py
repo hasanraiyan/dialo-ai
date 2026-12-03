@@ -17,6 +17,13 @@ from app.auth.tokens import Tokens, digest
 from app.auth.types import Client, Role
 from app.credits.config import CreditSettings
 from app.main import create_app
+from app.observability.models import (
+    Conversation,
+    TraceContent,
+    TraceContentAudit,
+    TraceSpan,
+)
+from app.observability.service import purge_expired
 from tests.auth_fixtures import WEB_HEADERS, WEB_ORIGIN
 from tests.postgres_fixtures import alembic
 
@@ -301,6 +308,34 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
     current = await sign_in(first, google, subject)
     other = await sign_in(second, google, subject)
     headers = bearer(current)
+    assert (
+        await first.patch("/api/v1/preferences", json={"history_enabled": True}, headers=headers)
+    ).status_code == 200
+    saved = await first.post(
+        "/api/v1/conversations",
+        json={
+            "title": "Account erasure test",
+            "messages": [{"role": "user", "content": "delete this history"}],
+        },
+        headers=headers,
+    )
+    trace_id = uuid4()
+    span_id = uuid4()
+    ingested = await first.post(
+        "/api/v1/traces/ingest",
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(span_id),
+                    "name": "agent.run",
+                    "status": "ok",
+                }
+            ]
+        },
+        headers=headers,
+    )
+    assert saved.status_code == 201 and ingested.json()["accepted"] == 1
     challenge = await first.post("/api/v1/auth/deletion-challenge", headers=headers)
     nonce = challenge.json()["nonce"]
     wrong_id = google.issue(nonce, uuid4().hex)
@@ -316,6 +351,10 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
     hooks.fail_erase = True
     failed = await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     assert failed.status_code == 500 and "erasure-test-only-canary" not in failed.text
+    assert (
+        await first.get(f"/api/v1/conversations/{saved.json()['id']}", headers=headers)
+    ).status_code == 200
+    assert (await first.get(f"/api/v1/traces/{trace_id}", headers=headers)).status_code == 200
     who = await second.get("/api/v1/me", headers=bearer(other))
     user_id = UUID(who.json()["id"])
     assert who.json()["email"] == "profile@example.test"
@@ -335,6 +374,13 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         erased = await db.get(User, user_id)
         assert erased.status == "deleted" and erased.deleted_at
         assert erased.email is erased.picture_url is erased.display_name is None
+        assert await db.get(Conversation, UUID(saved.json()["id"])) is None
+        assert (
+            await db.scalar(
+                select(TraceSpan.id).where(TraceSpan.user_id == user_id, TraceSpan.id == span_id)
+            )
+            is None
+        )
         records = list(
             await db.scalars(select(DeviceSession).where(DeviceSession.user_id == user_id))
         )
@@ -350,6 +396,234 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
             )
             == 0
         )
+
+
+async def test_history_trace_consent_ownership_redaction_and_retention(services, google):
+    first, second, database, _ = services
+    owner = await sign_in(first, google, uuid4().hex)
+    other = await sign_in(second, google, uuid4().hex)
+    owner_headers = bearer(owner)
+    other_headers = bearer(other)
+
+    defaults = (await first.get("/api/v1/preferences", headers=owner_headers)).json()
+    assert defaults["history_enabled"] is False
+    assert defaults["metadata_tracing_enabled"] is True
+    assert defaults["trace_content_enabled"] is False
+    assert defaults["history_retention_days"] == defaults["trace_retention_days"] == 30
+    disabled_save = await first.post(
+        "/api/v1/conversations",
+        json={"title": "not opted in", "messages": [{"role": "user", "content": "text"}]},
+        headers=owner_headers,
+    )
+    assert disabled_save.status_code == 403
+
+    enabled = await first.patch(
+        "/api/v1/preferences", json={"history_enabled": True}, headers=owner_headers
+    )
+    assert enabled.json()["metadata_tracing_enabled"] is True
+    conversation = await first.post(
+        "/api/v1/conversations",
+        json={
+            "title": "History",
+            "messages": [
+                {"role": "user", "content": "My OTP: 123456"},
+                {"role": "assistant", "content": "Bearer abc.def"},
+            ],
+        },
+        headers=owner_headers,
+    )
+    assert conversation.status_code == 201
+    assert "[REDACTED]" in conversation.json()["messages"][0]["content"]
+    assert "[REDACTED]" in conversation.json()["messages"][1]["content"]
+    conversation_id = conversation.json()["id"]
+    assert (
+        await second.get(f"/api/v1/conversations/{conversation_id}", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await second.delete(f"/api/v1/conversations/{conversation_id}", headers=other_headers)
+    ).status_code == 404
+
+    trace_id = uuid4()
+    child_id = uuid4()
+    parent_id = uuid4()
+    now = datetime.now(UTC)
+    initial = await first.post(
+        "/api/v1/traces/ingest",
+        headers=owner_headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(child_id),
+                    "parent_span_id": str(parent_id),
+                    "name": "agent.inference",
+                    "status": "ok",
+                    "started_at": (now - timedelta(seconds=2)).isoformat(),
+                    "ended_at": now.isoformat(),
+                    "content": "secret=not-stored",
+                },
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(uuid4()),
+                    "name": "clock.skew",
+                    "started_at": now.isoformat(),
+                    "ended_at": (now - timedelta(seconds=1)).isoformat(),
+                },
+            ]
+        },
+    )
+    assert initial.json() == {"accepted": 2, "duplicates": 0}
+    retry = await first.post(
+        "/api/v1/traces/ingest",
+        headers=owner_headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(child_id),
+                    "parent_span_id": str(parent_id),
+                    "name": "agent.inference",
+                    "status": "ok",
+                    "started_at": (now - timedelta(seconds=2)).isoformat(),
+                    "ended_at": now.isoformat(),
+                }
+            ]
+        },
+    )
+    assert retry.json() == {"accepted": 0, "duplicates": 1}
+    assert (
+        await second.get(f"/api/v1/traces/{trace_id}", headers=other_headers)
+    ).status_code == 404
+    assert (
+        await second.delete(f"/api/v1/traces/{trace_id}", headers=other_headers)
+    ).status_code == 404
+    trace = (await first.get(f"/api/v1/traces/{trace_id}", headers=owner_headers)).json()
+    assert trace["partial"] is True
+    assert trace["spans"][0]["duration_ms"] == 2000
+    assert any(span["clock_skewed"] and span["duration_ms"] is None for span in trace["spans"])
+
+    parent = await first.post(
+        "/api/v1/traces/ingest",
+        headers=owner_headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(parent_id),
+                    "name": "agent.run",
+                    "status": "ok",
+                    "started_at": (now - timedelta(seconds=4)).isoformat(),
+                    "ended_at": (now - timedelta(seconds=3)).isoformat(),
+                }
+            ]
+        },
+    )
+    assert parent.json()["accepted"] == 1
+    resolved = await first.get(f"/api/v1/traces/{trace_id}", headers=owner_headers)
+    assert resolved.json()["partial"] is False
+    assert (
+        await first.delete(f"/api/v1/traces/{trace_id}/content", headers=owner_headers)
+    ).status_code == 204
+    content_opt_in = await first.patch(
+        "/api/v1/preferences",
+        json={"trace_content_enabled": True},
+        headers=owner_headers,
+    )
+    assert content_opt_in.json()["history_enabled"] is True
+
+    protected_trace_id = uuid4()
+    protected_span_id = uuid4()
+    await first.post(
+        "/api/v1/traces/ingest",
+        headers=owner_headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(protected_trace_id),
+                    "span_id": str(protected_span_id),
+                    "name": "diagnostic.content",
+                    "content": "OTP=123456; password=hunter2",
+                }
+            ]
+        },
+    )
+    owner_id = UUID((await first.get("/api/v1/me", headers=owner_headers)).json()["id"])
+    async with database.sessions.begin() as db:
+        await db.execute(update(User).where(User.id == owner_id).values(role=Role.ADMIN))
+        assert (
+            await db.scalar(
+                select(TraceContent.span_id).where(
+                    TraceContent.user_id == owner_id, TraceContent.span_id == child_id
+                )
+            )
+            is None
+        )
+    assert (
+        await first.post(
+            f"/api/v1/admin/users/{owner_id}/traces/{trace_id}/content-access",
+            headers=owner_headers,
+            json={"reason": "support request"},
+        )
+    ).status_code == 404
+    accessed = await first.post(
+        f"/api/v1/admin/users/{owner_id}/traces/{protected_trace_id}/content-access",
+        headers=owner_headers,
+        json={"reason": "customer-approved diagnostic investigation"},
+    )
+    assert accessed.status_code == 200
+    assert "[REDACTED]" in accessed.json()[0]["redacted_content"]
+    async with database.sessions() as db:
+        assert (
+            await db.scalar(
+                select(func.count(TraceContentAudit.id)).where(
+                    TraceContentAudit.owner_id == owner_id
+                )
+            )
+            == 1
+        )
+
+    disabled = await first.patch(
+        "/api/v1/preferences",
+        json={"metadata_tracing_enabled": False, "history_enabled": False},
+        headers=owner_headers,
+    )
+    assert disabled.json()["trace_content_enabled"] is True
+    rejected = await first.post(
+        "/api/v1/traces/ingest",
+        headers=owner_headers,
+        json={"spans": [{"trace_id": str(uuid4()), "span_id": str(uuid4()), "name": "disabled"}]},
+    )
+    assert rejected.status_code == 403
+    assert (
+        await first.post(
+            "/api/v1/conversations",
+            json={"title": "disabled", "messages": [{"role": "user", "content": "new text"}]},
+            headers=owner_headers,
+        )
+    ).status_code == 403
+    assert (
+        await first.get(f"/api/v1/conversations/{conversation_id}", headers=owner_headers)
+    ).status_code == 200
+
+    async with database.sessions.begin() as db:
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.id == UUID(conversation_id))
+            .values(expires_at=now - timedelta(seconds=1))
+        )
+        await db.execute(
+            update(TraceSpan)
+            .where(TraceSpan.user_id == owner_id, TraceSpan.trace_id == protected_trace_id)
+            .values(expires_at=now - timedelta(seconds=1))
+        )
+    async with database.sessions() as db:
+        await purge_expired(db, now)
+    assert (
+        await first.get(f"/api/v1/conversations/{conversation_id}", headers=owner_headers)
+    ).status_code == 404
+    assert (
+        await first.get(f"/api/v1/traces/{protected_trace_id}", headers=owner_headers)
+    ).status_code == 404
 
 
 async def test_browser_cookie_csrf_and_logout(services, google):

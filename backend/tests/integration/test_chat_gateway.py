@@ -39,6 +39,7 @@ from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
 from app.credits.service import Credits
 from app.main import create_app
+from app.observability.models import TraceContent, TraceSpan
 from tests.auth_fixtures import WEB_HEADERS, GoogleAuthority
 from tests.postgres_fixtures import alembic
 
@@ -422,9 +423,19 @@ async def test_chat_contract_with_local_tool_round_trip(
     model = f"{adapter}-{new_uuid7()}"
     await seed(gateway, model, adapter)
     headers, _ = await gateway.sign_in()
+    trace_id = new_uuid7()
+    parent_span_id = new_uuid7()
+    headers.update(
+        {
+            "X-Dialo-Trace-ID": str(trace_id),
+            "X-Dialo-Parent-Span-ID": str(parent_span_id),
+        }
+    )
     request = chat_body(model, stream=stream)
     response = await gateway.http.post(ROUTE, json=request, headers=headers)
     assert response.status_code == 200, response.text
+    assert response.headers["X-Dialo-Trace-ID"] == str(trace_id)
+    backend_span_id = UUID(response.headers["X-Dialo-Backend-Span-ID"])
     if stream:
         frames = events(response.text)
         assert frames[-1] == "[DONE]"
@@ -458,9 +469,26 @@ async def test_chat_contract_with_local_tool_round_trip(
     assert "test-openai-key" not in response.text and "test-gemini-key" not in response.text
 
     identifier = UUID(response.headers["X-Dialo-Inference-ID"])
+    span = None
+    for _ in range(20):
+        async with gateway.credits.sessions() as db:
+            span = await db.scalar(
+                select(TraceSpan).where(
+                    TraceSpan.id == backend_span_id, TraceSpan.trace_id == trace_id
+                )
+            )
+        if span is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert span is not None
+    assert span.parent_span_id == parent_span_id
+    assert span.correlation_id == identifier
+    assert span.source == "backend" and span.status == "ok"
+    assert span.usage is not None and sum(span.usage.values()) == 13
     async with gateway.credits.sessions() as db:
         item = await db.get(Reservation, identifier)
         assert item and item.state == "settled" and item.charged == 13_000
+        assert await db.get(TraceContent, (span.user_id, backend_span_id)) is None
         count = await db.scalar(
             select(func.count())
             .select_from(CreditTransaction)

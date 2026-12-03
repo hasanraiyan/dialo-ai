@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime
 from typing import cast
 
 from anyio import CancelScope
@@ -21,6 +22,7 @@ from app.credits.wallet import CreditError
 from app.live.protocol import LiveError, parse_setup
 from app.live.service import LiveSession, live_error, receive_client, target_for
 from app.live.upstream import Connector
+from app.observability.service import parse_trace_context, schedule_backend_span
 
 router = APIRouter()
 
@@ -72,6 +74,15 @@ async def live(websocket: WebSocket) -> None:
 
     request_id = request_id_from_scope(websocket.scope)
     inference_id = new_uuid7()
+    backend_span_id = new_uuid7()
+    trace_id, parent_span_id = parse_trace_context(
+        websocket.headers.getlist("x-dialo-trace-id"),
+        websocket.headers.getlist("x-dialo-parent-span-id"),
+    )
+    trace_started_at = datetime.now(UTC)
+    public_model: str | None = None
+    succeeded = False
+    session: LiveSession | None = None
     context = request_id_context.set(request_id)
     closure = LiveError("provider_disconnected")
     try:
@@ -79,6 +90,8 @@ async def live(websocket: WebSocket) -> None:
             headers=[
                 (b"x-request-id", request_id.encode("ascii")),
                 (b"x-dialo-inference-id", str(inference_id).encode("ascii")),
+                (b"x-dialo-trace-id", str(trace_id).encode("ascii")),
+                (b"x-dialo-backend-span-id", str(backend_span_id).encode("ascii")),
             ]
         )
         try:
@@ -86,6 +99,7 @@ async def live(websocket: WebSocket) -> None:
                 setup = parse_setup(await receive_client(websocket))
         except TimeoutError:
             raise LiveError("setup_timeout") from None
+        public_model = setup.public_model
         target = await target_for(credits, setup, websocket.app.state.live_timeout)
         await credits.reserve(
             user_id=principal.user.id,
@@ -108,6 +122,7 @@ async def live(websocket: WebSocket) -> None:
             websocket.app.state.live_idle_timeout,
         )
         await session.run()
+        succeeded = True
     except WebSocketDisconnect:
         return
     except ModelUnavailable:
@@ -118,6 +133,29 @@ async def live(websocket: WebSocket) -> None:
         closure = live_error(e)
     finally:
         try:
+            schedule_backend_span(
+                credits.sessions,
+                principal.user.id,
+                trace_id,
+                backend_span_id,
+                parent_span_id,
+                "live.inference",
+                trace_started_at,
+                datetime.now(UTC),
+                "ok"
+                if succeeded
+                else "unknown"
+                if closure.code == "provider_disconnected"
+                else "error",
+                public_model,
+                "gemini",
+                {str(unit): amount for unit, amount in session.totals.items()}
+                if session is not None
+                else None,
+                None if succeeded or closure.code == "provider_disconnected" else closure.code,
+                websocket.app.state.trace_retention_days,
+                correlation_id=inference_id,
+            )
             if (
                 websocket.application_state == WebSocketState.CONNECTED
                 and websocket.client_state != WebSocketState.DISCONNECTED

@@ -16,7 +16,7 @@ class AccountHooks:
         """Phase 4 will initialize the wallet and record its idempotent starter grant here."""
 
     async def erase(self, db: AsyncSession, user_id: UUID) -> None:
-        """Later phases erase history and traces and apply ledger retention here."""
+        """Erase additional account-owned records within the account deletion transaction."""
 
 
 async def register_or_load(
