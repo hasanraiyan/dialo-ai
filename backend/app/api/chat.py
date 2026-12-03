@@ -25,6 +25,7 @@ from app.chat.service import Flight, TurnResult, prepare
 from app.core.logging import request_id_context
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
+from app.images.adapter import BILLING_UNITS, OPENAI_IMAGE_MODELS
 
 router = APIRouter(prefix="/v1", tags=["inference"])
 
@@ -37,14 +38,14 @@ _ERRORS: dict[str, tuple[int, str, str]] = {
         "Cloud chat requires a Dialo Android session.",
     ),
     "inactive_user": (403, "permission_error", "Your Dialo account cannot send chat requests."),
-    "model_not_found": (404, "invalid_request_error", "This chat model is unavailable."),
+    "model_not_found": (404, "invalid_request_error", "This model is unavailable."),
     "invalid_chat_payload": (
         400,
         "invalid_request_error",
         "The chat payload or attachment is invalid.",
     ),
     "invalid_request": (400, "invalid_request_error", "The chat payload is unsupported."),
-    "body_too_large": (413, "invalid_request_error", "The chat request exceeds the upload limit."),
+    "body_too_large": (413, "invalid_request_error", "The request exceeds the upload limit."),
     "unsupported_chat_feature": (
         400,
         "invalid_request_error",
@@ -72,7 +73,7 @@ _ERRORS: dict[str, tuple[int, str, str]] = {
         "rate_limit_error",
         "The model provider is busy. Try again shortly.",
     ),
-    "request_rejected": (400, "invalid_request_error", "The provider rejected this chat request."),
+    "request_rejected": (400, "invalid_request_error", "The provider rejected this request."),
     "upstream_timeout": (504, "server_error", "The model took too long to respond."),
     "authorization_unavailable": (503, "server_error", "Dialo could not verify your session."),
     "accounting_unavailable": (503, "server_error", "Dialo could not finalize this request."),
@@ -84,6 +85,37 @@ _ERRORS: dict[str, tuple[int, str, str]] = {
     ),
     "client_disconnected": (499, "invalid_request_error", "The client disconnected."),
 }
+_ERRORS.update(
+    {
+        "image_entitlement_required": (
+            403,
+            "permission_error",
+            "Cloud images require an Android session.",
+        ),
+        "invalid_image_payload": (400, "invalid_request_error", "The image request is invalid."),
+        "invalid_image": (400, "invalid_request_error", "Use a valid bounded JPEG, PNG, or WebP."),
+        "invalid_image_mask": (
+            400,
+            "invalid_request_error",
+            "Use a matching PNG mask with transparency.",
+        ),
+        "unsupported_image_model": (
+            400,
+            "invalid_request_error",
+            "This model cannot generate cloud images.",
+        ),
+        "unsupported_image_operation": (
+            400,
+            "invalid_request_error",
+            "Image editing is disabled for this model.",
+        ),
+        "duplicate_request": (
+            409,
+            "invalid_request_error",
+            "This image request was already accepted.",
+        ),
+    }
+)
 _DEFAULT_ERROR = (502, "server_error", "The model returned an incomplete or unavailable response.")
 
 
@@ -269,9 +301,26 @@ async def list_models(request: Request, db: Db) -> Response:
         {
             "object": "list",
             "data": [
-                {"id": model.id, "object": "model", "created": 0, "owned_by": model.provider_id}
+                {
+                    "id": model.id,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": model.provider_id,
+                    "dialo_capabilities": [
+                        capability
+                        for capability in model.capabilities
+                        if capability != Capability.IMAGE_EDIT
+                        or model.limits.image_input_token_ceiling is not None
+                    ],
+                }
                 for model in models
                 if Capability.CHAT in model.capabilities
+                or (
+                    Capability.IMAGE in model.capabilities
+                    and model.upstream_id in OPENAI_IMAGE_MODELS
+                    and model.limits.max_output_tokens is not None
+                    and BILLING_UNITS <= model.pricing.credits_per_unit.keys()
+                )
             ],
         },
         headers={"Cache-Control": "no-store"},

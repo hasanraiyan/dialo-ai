@@ -198,6 +198,7 @@ class HTTPChatAdapter(ABC):
 
 
 class OpenAIAdapter(HTTPChatAdapter):
+    capabilities = HTTPChatAdapter.capabilities | {Capability.IMAGE, Capability.IMAGE_EDIT}
     requires_done_marker = True
 
     def __init__(self, client: httpx.AsyncClient, settings: ProviderSettings) -> None:

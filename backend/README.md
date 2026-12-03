@@ -176,3 +176,7 @@ See [chat request and streaming contracts](docs/chat-gateway.md).
 ## Live gateway
 
 See [Gemini Live protocol, budgets, and smoke testing](docs/live-gateway.md).
+
+## Image gateway
+
+See [image requests, model eligibility, and billing](docs/image-gateway.md).

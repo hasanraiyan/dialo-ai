@@ -45,6 +45,16 @@ class ImageGenerationAndEditingTest {
         val body: ByteArray,
     )
 
+    @Test
+    fun `Dialo catalogue uses explicit generation and edit capabilities`() {
+        val body = """{"data":[{"id":"portrait","dialo_capabilities":["image","image_edit"]},{"id":"gpt-image-poster","dialo_capabilities":["image"]}]}"""
+        val (portrait, poster) = AiApi.parse(ProviderKind.OPENAI, body)
+        assertTrue(portrait.imageGen)
+        assertTrue(portrait.imageEdit)
+        assertTrue(poster.imageGen)
+        assertFalse(poster.imageEdit)
+    }
+
     @Before
     fun setUp() {
         capturedRequests.clear()

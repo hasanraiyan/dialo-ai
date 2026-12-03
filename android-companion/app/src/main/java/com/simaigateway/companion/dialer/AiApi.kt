@@ -69,8 +69,18 @@ object AiApi {
             val arr = json.optJSONArray("data") ?: return out
             val noise = listOf("embedding", "whisper", "tts", "moderation", "transcribe", "davinci", "babbage", "sora", "audio")
             for (i in 0 until arr.length()) {
-                val id = arr.getJSONObject(i).optString("id")
+                val item = arr.getJSONObject(i)
+                val id = item.optString("id")
                 if (id.isBlank()) continue
+                val declared = item.optJSONArray("dialo_capabilities")
+                if (declared != null) {
+                    val capabilities = (0 until declared.length()).map { declared.optString(it) }.toSet()
+                    out.add(AiModel(
+                        id, "live" in capabilities, "chat" in capabilities,
+                        "image" in capabilities, "image_edit" in capabilities,
+                    ))
+                    continue
+                }
                 val lower = id.lowercase()
                 val voice = "realtime" in lower || (kind == ProviderKind.COMPATIBLE && "live" in lower)
                 if (!voice && noise.any { it in lower }) continue
