@@ -10,12 +10,13 @@ from app.main import create_app
 def main() -> None:
     try:
         settings = load_settings()
+        app = create_app(settings)
     except ConfigurationError as exc:
         sys.exit(str(exc))
 
     configure_logging(settings.log_level)
     uvicorn.run(
-        create_app(settings),
+        app,
         host=settings.host,
         port=settings.port,
         http="h11",

@@ -2,11 +2,20 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
+from starlette.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
 from app.api.health import router
+from app.auth.accounts import AccountHooks
+from app.auth.google import GoogleVerifier
+from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
+from app.auth.service import AuthService, IdentityVerifier
+from app.auth.tokens import Tokens
+from app.auth.types import IdentityUnavailable, InvalidCredential
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_validation_error
 from app.core.middleware import RequestMiddleware
@@ -15,8 +24,15 @@ from app.db.session import Database
 _logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    identity_verifier: IdentityVerifier | None = None,
+    account_hooks: AccountHooks | None = None,
+) -> FastAPI:
     config = settings if settings is not None else load_settings()
+    if config.environment == "production" and config.auth is None:
+        raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -26,8 +42,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _logger.error("database_tls_configuration_error")
             raise
         app.state.database = database
+        app.state.auth = None
         try:
-            yield
+            if config.auth is None:
+                yield
+            else:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
+                ) as http:
+                    app.state.auth = AuthService(
+                        Tokens(config.auth),
+                        identity_verifier or GoogleVerifier(config.auth, http),
+                        account_hooks or AccountHooks(),
+                    )
+                    yield
         finally:
             await database.close()
 
@@ -41,8 +69,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redirect_slashes=False,
     )
     app.state.readiness_timeout = config.readiness_timeout
+    if config.auth is not None:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(config.auth.browser_origins),
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Dialo-CSRF", "X-Request-ID"],
+            expose_headers=["X-Request-ID"],
+        )
+    app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
     app.add_exception_handler(HTTPException, handle_http_error)
     app.add_exception_handler(RequestValidationError, handle_validation_error)
+    app.add_exception_handler(InvalidCredential, invalid_credential)
+    app.add_exception_handler(IdentityUnavailable, identity_unavailable)
     app.include_router(router)
+    app.include_router(auth_router)
     return app

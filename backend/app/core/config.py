@@ -14,6 +14,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
+from app.auth.settings import AuthSettings
+
 Environment = Literal["local", "test", "production"]
 
 
@@ -41,6 +43,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="DIALO_",
         env_file_encoding="utf-8",
+        env_nested_delimiter="__",
         extra="ignore",
         hide_input_in_errors=True,
         allow_inf_nan=False,
@@ -62,6 +65,7 @@ class Settings(BaseSettings):
     readiness_timeout: float = Field(default=2, gt=0, le=30)
     host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
+    auth: AuthSettings | None = None
 
     @field_validator("database_url")
     @classmethod
@@ -101,7 +105,7 @@ def load_settings() -> Settings:
     except ValidationError as exc:
         issues = []
         for error in exc.errors(include_input=False, include_context=False, include_url=False):
-            field = str(error["loc"][0]).upper() if error["loc"] else "DATABASE_TLS"
+            field = "__".join(str(part).upper() for part in error["loc"]) or "DATABASE_TLS"
             variable = field if field == "PORT" else f"DIALO_{field}"
             issues.append(f"{variable} ({error['msg']})")
         raise ConfigurationError("Invalid configuration: " + ", ".join(issues)) from None
