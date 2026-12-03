@@ -1,0 +1,13 @@
+**
+!requirements.lock
+!app/
+!app/**
+!alembic.ini
+!alembic/
+!alembic/**
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.py[cod]
+**/*.pem
+**/*.key

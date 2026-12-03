@@ -1,0 +1,157 @@
+import asyncio
+import json
+import logging
+from io import StringIO
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from httpx import AsyncClient
+from pydantic import BaseModel
+
+from app.core.identifiers import new_uuid7
+from app.core.logging import JsonFormatter, request_id_context
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_generated_request_id_and_propagation(client: AsyncClient) -> None:
+    response = await client.get("/healthz")
+    assert UUID(response.headers["x-request-id"]).version == 4
+    for supplied in [str(uuid4()).upper(), str(new_uuid7())]:
+        response = await client.get("/healthz", headers={"X-Request-ID": supplied})
+        assert response.headers["x-request-id"] == supplied.lower()
+
+
+@pytest.mark.parametrize("supplied", ["", "a" * 65, "untrusted-value", "a\r\nb", str(UUID(int=0))])
+async def test_invalid_request_id_is_replaced(client: AsyncClient, supplied: str) -> None:
+    response = await client.get("/healthz", headers={"X-Request-ID": supplied})
+    assert UUID(response.headers["x-request-id"]).version == 4
+    assert response.headers["x-request-id"] != supplied
+
+
+async def test_duplicate_request_id_is_replaced(client: AsyncClient) -> None:
+    supplied = str(uuid4())
+    response = await client.get("/healthz", headers=[("x-request-id", supplied)] * 2)
+    assert UUID(response.headers["x-request-id"]).version == 4
+    assert response.headers["x-request-id"] != supplied
+
+
+async def test_http_error_uses_safe_message_and_preserves_allow_header(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    @app.get("/denied")
+    async def denied() -> None:
+        raise HTTPException(403, detail="private-exception-message")
+
+    for method, path, status, code in [
+        ("GET", "/absent", 404, "not_found"),
+        ("POST", "/healthz", 405, "method_not_allowed"),
+        ("GET", "/denied", 403, "forbidden"),
+    ]:
+        response = await client.request(method, path)
+        assert response.status_code == status
+        assert response.json()["error"]["code"] == code
+        assert response.json()["error"]["request_id"] == response.headers["x-request-id"]
+        assert "private-exception-message" not in response.text
+        if status == 405:
+            assert "GET" in response.headers["allow"]
+
+
+async def test_request_validation_omits_raw_input(app: FastAPI, client: AsyncClient) -> None:
+    class Data(BaseModel):
+        count: int
+
+    @app.post("/validate")
+    async def validate(body: Data) -> Data:
+        return body
+
+    response = await client.post("/validate", json={"count": "private-validation-input"})
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": {
+            "code": "validation_error",
+            "message": "The request is invalid.",
+            "request_id": response.headers["x-request-id"],
+        }
+    }
+
+
+async def test_logs_exclude_raw_urls_headers_payloads_and_exception_text(
+    app: FastAPI, client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    @app.post("/example/{slug}")
+    async def fail(request: Request, slug: str) -> None:
+        body = await request.body()
+        raise RuntimeError(f"{request.url} {request.headers} {body!r} {slug}")
+
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    logger = logging.getLogger()
+    logger.addHandler(handler)
+    try:
+        with caplog.at_level(logging.INFO):
+            response = await client.post(
+                "/example/private-path?token=private-query",
+                headers={
+                    "Authorization": "Bearer private-token",
+                    "Cookie": "session=private-cookie",
+                    "X-Request-ID": "private-id",
+                },
+                json={"prompt": "private-prompt", "audio": "private-audio"},
+            )
+            logging.getLogger("sqlalchemy.engine").warning(
+                "Could not connect to %s", "postgresql://person:private-db-password@db.example/db"
+            )
+    finally:
+        logger.removeHandler(handler)
+
+    assert response.status_code == 500
+    request_id = response.headers["x-request-id"]
+    assert response.json() == {
+        "error": {
+            "code": "internal_error",
+            "message": "The request could not be completed.",
+            "request_id": request_id,
+        }
+    }
+    assert "private-" not in stream.getvalue()
+    assert all(
+        "private-" not in record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("app.")
+    )
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    requests = [record for record in records if record["logger"] == "app.core.middleware"]
+    assert {record["event"] for record in requests} == {"internal_error", "request_completed"}
+    assert len(requests) == 2
+    for record in requests:
+        assert record["request_id"] == request_id
+        assert record["route"] == "/example/{slug}"
+        assert record["method"] == "POST"
+        assert record["status"] == 500
+        assert record["timestamp"]
+        assert record["duration_ms"] >= 0
+
+
+async def test_request_context_is_isolated_under_concurrency(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    barrier = asyncio.Barrier(6)
+
+    @app.get("/overlap")
+    async def overlap(request: Request) -> dict[str, str | None]:
+        await barrier.wait()
+        return {"state": request.state.request_id, "context": request_id_context.get()}
+
+    ids = [str(uuid4()) for _ in range(6)]
+    async with asyncio.timeout(5):
+        responses = await asyncio.gather(
+            *(client.get("/overlap", headers={"X-Request-ID": value}) for value in ids)
+        )
+    assert request_id_context.get() is None
+
+    for response, expected in zip(responses, ids, strict=True):
+        assert response.headers["x-request-id"] == expected
+        assert response.json() == {"state": expected, "context": expected}
