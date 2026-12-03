@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal, localcontext
 from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
@@ -56,6 +56,25 @@ class Price(Input):
     credits_per_unit: Money
     provider_cost_usd: Money
     markup_multiplier: Money
+
+    @classmethod
+    def from_provider_cost(
+        cls, provider_cost_usd: Decimal, markup_multiplier: Decimal, credits_per_usd: Decimal
+    ) -> "Price":
+        if not credits_per_usd.is_finite() or credits_per_usd <= 0:
+            raise ValueError("Credit conversion must be positive and finite.")
+        with localcontext() as context:
+            context.prec = 80
+            rate = (
+                (provider_cost_usd * markup_multiplier * credits_per_usd)
+                .quantize(Decimal("0.0000000001"), rounding=ROUND_CEILING)
+                .normalize()
+            )
+        return cls(
+            credits_per_unit=rate,
+            provider_cost_usd=provider_cost_usd,
+            markup_multiplier=markup_multiplier,
+        )
 
 
 class PricingInput(Input):

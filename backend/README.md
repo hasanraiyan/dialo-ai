@@ -164,3 +164,7 @@ The backend GitHub Actions workflow runs the quality and migration tests with it
 ## Provider catalogue
 
 See [catalogue operations and provider checks](docs/catalogue.md).
+
+## Credit accounting
+
+See [credit policy, operations and gateway contract](docs/credits.md).

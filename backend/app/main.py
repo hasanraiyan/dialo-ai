@@ -10,6 +10,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.catalogue import router as catalogue_router
+from app.api.credits import router as credits_router
 from app.api.health import router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
@@ -23,6 +24,9 @@ from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_validation_error
 from app.core.middleware import RequestMiddleware
+from app.credits.recovery import recovery
+from app.credits.service import Credits
+from app.credits.wallet import CreditAccountHooks
 from app.db.session import Database
 
 _logger = logging.getLogger(__name__)
@@ -60,18 +64,21 @@ def create_app(
                     Credentials(provider_settings, local=config.environment != "production"),
                 )
                 app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
-                if config.auth is None:
-                    yield
-                    return
-                async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
-                ) as http:
-                    app.state.auth = AuthService(
-                        Tokens(config.auth),
-                        identity_verifier or GoogleVerifier(config.auth, http),
-                        account_hooks or AccountHooks(),
-                    )
-                    yield
+                app.state.credits = Credits(database.sessions, app.state.catalogue, config.credits)
+                interval = 0 if config.environment == "test" else config.credits.recovery_interval
+                async with recovery(app.state.credits, interval):
+                    if config.auth is None:
+                        yield
+                        return
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
+                    ) as http:
+                        app.state.auth = AuthService(
+                            Tokens(config.auth),
+                            identity_verifier or GoogleVerifier(config.auth, http),
+                            CreditAccountHooks(config.credits, account_hooks),
+                        )
+                        yield
         finally:
             await database.close()
 
@@ -103,4 +110,5 @@ def create_app(
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(catalogue_router)
+    app.include_router(credits_router)
     return app

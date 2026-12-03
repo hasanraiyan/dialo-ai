@@ -1,0 +1,317 @@
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.models import DeviceSession, User
+from app.auth.service import Principal
+from app.catalogue.schemas import (
+    Capability,
+    ModelConfig,
+    Price,
+    PricingInput,
+    ProviderConfig,
+    RequestLimits,
+    UsageUnit,
+)
+from app.catalogue.secrets import Credentials, ProviderSettings
+from app.catalogue.service import Catalogue, CatalogueAdmin
+from app.core.config import Settings
+from app.core.identifiers import new_uuid7
+from app.credits import service as credit_service
+from app.credits.config import CreditSettings
+from app.credits.models import Budget, CreditTransaction, Grant, Reservation, Wallet
+from app.credits.service import Credits
+from app.credits.wallet import CreditAccountHooks, CreditError, adjust, clock, configure_starter
+from app.db.session import Database
+from tests.integration.test_catalogue import MockAdapter
+from tests.postgres_fixtures import alembic
+
+pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
+INPUT = UsageUnit.INPUT_TOKEN
+OUTPUT = UsageUnit.OUTPUT_TOKEN
+AUDIO = UsageUnit.AUDIO_INPUT_SECOND
+
+
+class LiveMock(MockAdapter):
+    capabilities = frozenset({Capability.CHAT, Capability.LIVE})
+
+
+def rates(credit: str) -> PricingInput:
+    rate = Price.from_provider_cost(Decimal("0.001"), Decimal("1.25"), Decimal(credit) * 800)
+    return PricingInput(rates={INPUT: rate, OUTPUT: rate, AUDIO: rate})
+
+
+@pytest_asyncio.fixture
+async def ledger(
+    integration_settings: Settings,
+) -> AsyncIterator[tuple[Credits, Credits, Principal, UUID, UUID]]:
+    alembic(integration_settings, "downgrade", "base")
+    alembic(integration_settings, "upgrade", "head")
+    database = Database(integration_settings)
+    replica = Database(integration_settings)
+    reference = "projects/dialo-cloud/secrets/mock/versions/1"
+    catalogue = Catalogue(
+        {"mock": LiveMock()},
+        Credentials(ProviderSettings(secret_references={"mock": reference}), local=False),
+    )
+    config = CreditSettings(
+        starter_microcredits=10_000_000,
+        provider_caps_usd={"beta": Decimal("0.10")},
+        global_cap_usd=Decimal("1"),
+    )
+    admin = CatalogueAdmin(catalogue)
+    first = Credits(database.sessions, catalogue, config)
+    second = Credits(replica.sessions, catalogue, config)
+    people = [
+        User(
+            id=new_uuid7(),
+            role=role,
+            status="active",
+            google_issuer="https://accounts.google.com",
+            google_subject_digest=index.to_bytes(32),
+        )
+        for index, role in enumerate(("super_admin", "user", "user"))
+    ]
+    actor = Principal(people[0], DeviceSession())
+    try:
+        async with database.sessions.begin() as db:
+            now = await clock(db)
+            for user in people:
+                user.created_at = now
+                db.add(user)
+            await db.flush()
+            for user in people[1:]:
+                await CreditAccountHooks(config).initialize(db, user.id)
+            await admin.configure_provider(
+                db,
+                actor,
+                "beta",
+                ProviderConfig(
+                    adapter="mock",
+                    display_name="Beta",
+                    enabled=True,
+                    secret_ref=reference,
+                ),
+            )
+            model = ModelConfig(
+                upstream_id="upstream-model",
+                display_name="Beta",
+                capabilities=frozenset({Capability.CHAT, Capability.LIVE}),
+                limits=RequestLimits(max_output_tokens=100),
+            )
+            await admin.configure_model(db, actor, "beta-model", "beta", model)
+            await admin.publish_pricing(db, actor, "beta-model", rates("1"))
+            await admin.configure_model(
+                db, actor, "beta-model", "beta", model.model_copy(update={"enabled": True})
+            )
+        yield first, second, actor, people[1].id, people[2].id
+    finally:
+        await replica.close()
+        await database.close()
+
+
+async def hold(
+    service: Credits,
+    user: UUID,
+    maximum: dict[UsageUnit, int],
+    capability: Capability = Capability.CHAT,
+) -> Reservation:
+    return await service.reserve(
+        user_id=user,
+        request_id=new_uuid7(),
+        model_id="beta-model",
+        capability=capability,
+        maximum=maximum,
+        duration_seconds=30,
+    )
+
+
+async def test_concurrent_reservations_and_idempotent_pinned_settlement(
+    ledger: tuple[Credits, Credits, Principal, UUID, UUID],
+) -> None:
+    first, second, actor, user, _ = ledger
+    results = await asyncio.gather(
+        hold(first, user, {INPUT: 2, OUTPUT: 5}),
+        hold(second, user, {INPUT: 2, OUTPUT: 5}),
+        return_exceptions=True,
+    )
+    item = next(result for result in results if isinstance(result, Reservation))
+    errors = [result for result in results if isinstance(result, Exception)]
+    assert len(errors) == 1 and str(errors[0]) == "insufficient_credits"
+
+    await first.start(user, item.id)
+    with pytest.raises(CreditError, match="reservation_not_startable"):
+        await second.start(user, item.id)
+    async with first.sessions.begin() as db:
+        v2 = await CatalogueAdmin(first.catalogue).publish_pricing(
+            db, actor, "beta-model", rates("9")
+        )
+        assert v2.id != item.price_id
+        with pytest.raises(CreditError, match="insufficient_credits"):
+            await adjust(db, actor, user, -4_000_000, "Reserved credits are protected.")
+
+    restarted = Credits(second.sessions, second.catalogue, second.config)
+    settled = await asyncio.gather(
+        first.settle(user, item.id, {INPUT: 2, OUTPUT: 1}),
+        restarted.settle(user, item.id, {INPUT: 2, OUTPUT: 1}),
+    )
+    assert tuple(settled) == (3_000_000, 3_000_000)
+    with pytest.raises(CreditError, match="conflicting_settlement"):
+        await second.settle(user, item.id, {INPUT: 2, OUTPUT: 0})
+    async with first.sessions() as db:
+        wallet = await db.get(Wallet, user)
+        assert wallet and (wallet.available, wallet.reserved) == (7_000_000, 0)
+        debit = await db.scalar(
+            select(CreditTransaction).where(CreditTransaction.request_id == item.id)
+        )
+        assert debit and debit.amount == -3_000_000
+        with pytest.raises(DBAPIError, match="immutable"):
+            await db.execute(delete(CreditTransaction))
+
+
+async def test_unknown_recovery_expiry_and_late_reconciliation(
+    ledger: tuple[Credits, Credits, Principal, UUID, UUID],
+) -> None:
+    first, second, actor, user, _ = ledger
+    async with first.sessions.begin() as db:
+        now = await clock(db)
+        await adjust(
+            db, actor, user, 2_000_000, "Expiring grant", expires_at=now + timedelta(days=1)
+        )
+
+    item = await hold(first, user, {INPUT: 1, OUTPUT: 2})
+    await first.start(user, item.id)
+    assert await first.settle(user, item.id, {INPUT: 1}) is None
+    await first.mark_unknown(user, item.id, "upstream-request")
+    untouched = await hold(first, user, {INPUT: 1})
+    assert await second.recover() == 0
+    async with first.sessions.begin() as db:
+        past = await clock(db) - timedelta(seconds=1)
+        await db.execute(update(Grant).where(Grant.expires_at.is_not(None)).values(expires_at=past))
+        await db.execute(
+            update(Reservation)
+            .where(Reservation.id.in_((item.id, untouched.id)))
+            .values(deadline=past, recover_at=past)
+        )
+    recovered = await asyncio.gather(first.recover(), second.recover())
+    assert sum(recovered) == 2
+    async with first.sessions() as db:
+        wallet = await db.get(Wallet, user)
+        budget = await db.get(Budget, "global")
+        pending = await db.get(Reservation, item.id)
+        released = await db.get(Reservation, untouched.id)
+        assert wallet and (wallet.available, wallet.reserved) == (10_000_000, 0)
+        assert budget and budget.reserved == Decimal("0.003")
+        assert pending and pending.state == "pending" and pending.usage == {INPUT: 1}
+        assert pending.provider_request_id == "upstream-request"
+        assert released and released.state == "released"
+    assert (
+        await second.settle(
+            user, item.id, {INPUT: 1, OUTPUT: 2}, actor=actor, reason="Verified provider totals"
+        )
+        == 0
+    )
+    async with first.sessions() as db:
+        budget = await db.get(Budget, "global")
+        assert budget and (budget.reserved, budget.spent) == (Decimal(0), Decimal("0.003"))
+        audit = await db.scalar(
+            select(CreditTransaction).where(CreditTransaction.request_id == item.id)
+        )
+        assert (
+            audit and audit.actor_id == actor.user.id and audit.reason == "Verified provider totals"
+        )
+
+
+async def test_shared_limits_leases_caps_and_overrun(
+    ledger: tuple[Credits, Credits, Principal, UUID, UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, actor, user, other = ledger
+    async with first.sessions() as db:
+        instant = await clock(db)
+
+    async def fixed_clock(_db: AsyncSession) -> datetime:
+        return instant
+
+    monkeypatch.setattr(credit_service, "clock", fixed_clock)
+    for service in (first, second):
+        service.config = service.config.model_copy(
+            update={
+                "global_cap_usd": Decimal("0.005"),
+                "provider_caps_usd": {"beta": Decimal("0.004")},
+                "user_requests_per_minute": 2,
+            }
+        )
+
+    live = await hold(first, user, {AUDIO: 1}, Capability.LIVE)
+    with pytest.raises(CreditError, match="live_session_active"):
+        await hold(second, user, {AUDIO: 1}, Capability.LIVE)
+    await second.start(user, live.id)
+    await second.extend_live(user, live.id, {AUDIO: 2})
+    await first.extend_live(user, live.id, {AUDIO: 2})
+    with pytest.raises(CreditError, match="spending_cap"):
+        await hold(second, other, {INPUT: 3})
+    second_hold = await hold(second, user, {INPUT: 1})
+    await second.cancel_before_start(user, second_hold.id)
+    with pytest.raises(CreditError, match="rate_limited"):
+        await hold(first, user, {INPUT: 1})
+
+    assert await first.settle(user, live.id, {AUDIO: 6}) == 2_000_000
+    second.config = second.config.model_copy(update={"provider_caps_usd": {"beta": Decimal(1)}})
+    with pytest.raises(CreditError, match="spending_cap"):
+        await hold(second, other, {INPUT: 1})
+    async with first.sessions.begin() as db:
+        with pytest.raises(CreditError, match="invalid_adjustment"):
+            await adjust(db, actor, other, -1, " ")
+        await adjust(db, actor, other, -10_000_000, "Operator adjustment")
+    with pytest.raises(CreditError, match="insufficient_credits"):
+        await hold(first, other, {INPUT: 1})
+    async with first.sessions() as db:
+        settled = await db.get(Reservation, live.id)
+        assert settled and settled.overrun == Decimal("4000000")
+        assert settled.actual_cost == Decimal("0.006")
+        adjustment = await db.scalar(
+            select(CreditTransaction).where(CreditTransaction.kind == "admin_deduct")
+        )
+        assert adjustment and adjustment.user_id == other
+        assert adjustment.amount == -10_000_000 and adjustment.actor_id == actor.user.id
+        assert adjustment.reason == "Operator adjustment"
+
+
+async def test_audited_starter_policy_applies_only_to_new_wallets(
+    ledger: tuple[Credits, Credits, Principal, UUID, UUID],
+) -> None:
+    first, second, actor, user, _ = ledger
+    contact = new_uuid7()
+    async with first.sessions.begin() as db:
+        await configure_starter(db, actor, 1_000_000, 3, "Adjusted beta starter")
+        db.add(
+            User(
+                id=contact,
+                role="user",
+                status="active",
+                google_issuer="https://accounts.google.com",
+                google_subject_digest=b"1" * 32,
+                created_at=await clock(db),
+            )
+        )
+
+    async def initialize(service: Credits) -> None:
+        async with service.sessions.begin() as db:
+            await CreditAccountHooks(service.config).initialize(db, contact)
+
+    await asyncio.gather(initialize(first), initialize(second))
+    async with first.sessions() as db:
+        original = await db.get(Wallet, user)
+        new = await db.get(Wallet, contact)
+        grants = (await db.scalars(select(Grant).where(Grant.user_id == contact))).all()
+        assert original and original.available == 10_000_000
+        assert new and new.available == 1_000_000
+        assert len(grants) == 1 and grants[0].expires_at is not None
