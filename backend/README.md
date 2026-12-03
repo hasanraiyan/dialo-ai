@@ -160,3 +160,7 @@ docker compose exec -T api id -u
 ```
 
 The backend GitHub Actions workflow runs the quality and migration tests with its own PostgreSQL service and builds and probes the container on a GitHub-hosted Linux runner. The Docker job checks the runtime UID and the transition from readiness `200` to `503` after stopping its database, while liveness stays `200`. Consult the PR checks for current results. Supabase, provider endpoints and deployment remain outside Phase 1 validation. [Backend workflow](../.github/workflows/backend-ci.yml)
+
+## Provider catalogue
+
+See [catalogue operations and provider checks](docs/catalogue.md).
