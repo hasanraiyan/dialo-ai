@@ -15,6 +15,7 @@ from app.auth.http import REFRESH_COOKIE, require_role
 from app.auth.models import DeviceSession, RefreshCredential, User
 from app.auth.tokens import Tokens, digest
 from app.auth.types import Client, Role
+from app.credits.config import CreditSettings
 from app.main import create_app
 from tests.auth_fixtures import WEB_HEADERS, WEB_ORIGIN
 from tests.postgres_fixtures import alembic
@@ -83,7 +84,12 @@ async def running_app(settings, google, hooks, *, roles=False):
 @pytest_asyncio.fixture
 async def services(migrated_postgres, auth_settings, google):
     settings = migrated_postgres.model_copy(
-        update={"auth": auth_settings, "db_command_timeout": 5, "db_lock_timeout": 4}
+        update={
+            "auth": auth_settings,
+            "db_command_timeout": 5,
+            "db_lock_timeout": 4,
+            "credits": CreditSettings(starter_microcredits=15_000_000),
+        }
     )
     hooks = Hooks()
     async with (
@@ -146,6 +152,17 @@ async def test_concurrent_registration_creates_one_user_and_calls_hook_once(serv
     assert linked.json()["id"] == profiles[0]["id"]
     assert linked.json()["email"] == "changed@example.test"
     assert len(hooks.created) == 1
+    wallet = await first.get("/api/v1/wallet", headers=bearer(sessions[0]))
+    assert wallet.json() == {"available_microcredits": "15000000", "reserved_microcredits": "0"}
+    history = await second.get("/api/v1/credit-transactions", headers=bearer(browser))
+    assert [item["kind"] for item in history.json()["items"]] == ["starter"]
+    assert history.json()["items"][0]["amount_microcredits"] == "15000000"
+    assert history.headers["Cache-Control"] == "no-store"
+    another = await sign_in(first, google, uuid4().hex)
+    own_history = await first.get("/api/v1/credit-transactions", headers=bearer(another))
+    assert own_history.json()["items"][0]["id"] != history.json()["items"][0]["id"]
+    assert (await first.get("/api/v1/usage", headers=bearer(another))).json()["items"] == []
+    assert (await first.get("/api/v1/wallet")).status_code == 401
 
 
 async def test_nonce_consumption_and_registration_rollback(services, google, auth_settings):

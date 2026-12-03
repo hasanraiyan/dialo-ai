@@ -16,6 +16,7 @@ from sqlalchemy.exc import ArgumentError
 
 from app.auth.settings import AuthSettings
 from app.catalogue.secrets import ProviderSettings
+from app.credits.config import CreditSettings
 
 Environment = Literal["local", "test", "production"]
 
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
     host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
     auth: AuthSettings | None = None
+    credits: CreditSettings = Field(default_factory=CreditSettings)
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
     gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
