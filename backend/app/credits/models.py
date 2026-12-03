@@ -94,6 +94,10 @@ class Budget(Base):
 class Reservation(Base):
     __tablename__ = "credit_reservations"
     __table_args__ = (
+        CheckConstraint(
+            "unclassified_input >= 0 AND unclassified_output >= 0",
+            name="ck_live_unclassified_usage",
+        ),
         CheckConstraint("credits >= 0 AND provider_cost >= 0"),
         CheckConstraint("state IN ('held', 'started', 'pending', 'settled', 'released')"),
         Index("ix_credit_reservation_recovery", "state", "recover_at"),
@@ -118,6 +122,8 @@ class Reservation(Base):
     charged: Mapped[int | None] = mapped_column(BigInteger)
     overrun: Mapped[Decimal | None] = mapped_column(COST)
     actual_cost: Mapped[Decimal | None] = mapped_column(COST)
+    unclassified_input: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    unclassified_output: Mapped[int] = mapped_column(BigInteger, server_default="0")
     provider_request_id: Mapped[str | None] = mapped_column(String(160))
 
 

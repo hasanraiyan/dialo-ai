@@ -90,7 +90,11 @@ class Credits:
                 (UsageUnit.IMAGE, "max_images"),
             ):
                 limit = model.limits.get(key)
-                if limit is not None and maximum.get(unit, 0) > limit:
+                if (
+                    capability is not Capability.LIVE
+                    and limit is not None
+                    and maximum.get(unit, 0) > limit
+                ):
                     raise CreditError("model_limit")
             time_limit = model.limits.get("max_session_seconds")
             if time_limit is not None and duration_seconds > time_limit:
@@ -218,6 +222,102 @@ class Credits:
             item.credits = credits
             item.provider_cost = cost
 
+    async def checkpoint_live(
+        self,
+        user_id: UUID,
+        request_id: UUID,
+        verified: dict[UsageUnit, int],
+        *,
+        unclassified: tuple[int, int] = (0, 0),
+    ) -> None:
+        """Persist cumulative live usage without releasing the session's hold."""
+        async with self.sessions.begin() as db:
+            _, item = await self._owned(db, user_id, request_id)
+            if item.capability != Capability.LIVE or item.state != "started":
+                raise CreditError("live_session_inactive")
+            if any(
+                verified.get(UsageUnit(unit), -1) < count
+                for unit, count in (item.usage or {}).items()
+            ):
+                raise CreditError("conflicting_settlement")
+            price = await db.get(PricingVersion, item.price_id)
+            if price is None:
+                raise RuntimeError("Pinned pricing row unavailable.")
+            price_usage(price, verified)
+            input_gap, output_gap = unclassified
+            if (
+                not item.unclassified_input <= input_gap <= MAX_UNITS
+                or not item.unclassified_output <= output_gap <= MAX_UNITS
+            ):
+                raise CreditError("conflicting_settlement")
+            item.usage = {unit.value: count for unit, count in verified.items()}
+            item.unclassified_input = input_gap
+            item.unclassified_output = output_gap
+
+    async def check_live(self, user_id: UUID, request_id: UUID) -> None:
+        async with self.sessions.begin() as db:
+            await self._check_active(db, user_id)
+            _, item = await self._owned(db, user_id, request_id)
+            lease = await db.get(LiveLease, user_id)
+            if (
+                item.capability != Capability.LIVE
+                or item.state != "started"
+                or lease is None
+                or lease.reservation_id != item.id
+                or item.deadline <= await clock(db)
+            ):
+                raise CreditError("live_session_inactive")
+            for budget in await lock_budgets(db, self.config, item.provider_id):
+                if budget.cap <= 0 or budget.spent + budget.reserved > budget.cap:
+                    raise CreditError("spending_cap")
+
+    async def mark_live_pending(self, user_id: UUID, request_id: UUID) -> None:
+        """Retain an uncertain hold after the caller has closed its live transport."""
+        async with self.sessions.begin() as db:
+            wallet, item = await self._owned(db, user_id, request_id)
+            if item.capability != Capability.LIVE or item.state not in {"started", "pending"}:
+                raise CreditError("live_session_inactive")
+            await self._consume_live_checkpoint(db, wallet, item, await clock(db))
+            item.state = "pending"
+            await db.execute(delete(LiveLease).where(LiveLease.reservation_id == item.id))
+
+    async def _consume_live_checkpoint(
+        self, db: AsyncSession, wallet: Wallet, item: Reservation, now: datetime
+    ) -> None:
+        if not item.usage or item.actual_cost is not None:
+            return
+        price = await db.get(PricingVersion, item.price_id)
+        if price is None:
+            raise RuntimeError("Pinned pricing row unavailable.")
+        amount, cost = price_usage(
+            price, {UsageUnit(unit): count for unit, count in item.usage.items()}
+        )
+        charged = min(item.credits, amount)
+        left = charged
+        allocations = {}
+        for grant_id, held in item.allocations.items():
+            consumed = min(left, held)
+            left -= consumed
+            if held > consumed:
+                allocations[grant_id] = held - consumed
+        if left:
+            raise RuntimeError("Credit hold allocation is inconsistent.")
+        wallet.reserved -= charged
+        item.credits -= charged
+        item.allocations = allocations
+        reserved_cost = min(item.provider_cost, cost)
+        for budget in await lock_budgets(db, self.config, item.provider_id):
+            with localcontext() as context:
+                context.prec = 50
+                budget.reserved -= reserved_cost
+                budget.spent += cost
+        item.provider_cost -= reserved_cost
+        item.overrun = Decimal(amount - charged)
+        item.charged = charged
+        item.actual_cost = cost
+        if charged:
+            record(db, wallet, now, -charged, "usage", request_id=item.id)
+
     async def cancel_before_start(self, user_id: UUID, request_id: UUID) -> None:
         async with self.sessions.begin() as db:
             wallet, item = await self._owned(db, user_id, request_id)
@@ -280,6 +380,8 @@ class Credits:
                 raise CreditError("reservation_not_started")
             if actor is not None and item.state != "pending":
                 raise CreditError("reconciliation_not_pending")
+            if final and actor is None and (item.unclassified_input or item.unclassified_output):
+                raise CreditError("reconciliation_actor_required")
             self._record_provider_id(item, provider_request_id)
             price = await db.get(PricingVersion, item.price_id)
             if price is None:
@@ -297,15 +399,20 @@ class Credits:
             if previous.keys() - verified.keys():
                 raise CreditError("incomplete_usage")
             now = await clock(db)
-            charged = min(amount, item.credits)
+            paid = item.charged or 0
+            additional = min(amount - paid, item.credits)
+            charged = paid + additional
             item.overrun = Decimal(amount - charged)
-            await self._release(db, wallet, item, now, charged, cost)
-            if charged or actor is not None:
+            with localcontext() as context:
+                context.prec = 50
+                cost_delta = cost - (item.actual_cost or Decimal(0))
+            await self._release(db, wallet, item, now, additional, cost_delta)
+            if additional or actor is not None:
                 record(
                     db,
                     wallet,
                     now,
-                    -charged,
+                    -additional,
                     "usage",
                     actor_id=actor.user.id if actor else None,
                     reason=reason,
@@ -386,6 +493,8 @@ class Credits:
                     and item.recover_at is not None
                     and item.recover_at <= now
                 ):
+                    if item.capability == Capability.LIVE:
+                        await self._consume_live_checkpoint(db, wallet, item, now)
                     await self._release(db, wallet, item, now, 0, None)
                     item.state = "pending"
                     item.recover_at = None

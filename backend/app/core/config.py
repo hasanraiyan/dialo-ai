@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=3, ge=1, le=50)
     db_pool_overflow: int = Field(default=0, ge=0, le=50)
     db_pool_timeout: float = Field(default=3, gt=0, le=60)
+    live_timeout_seconds: int = Field(default=240, ge=1, le=480)
+    live_idle_timeout_seconds: int = Field(default=45, ge=1, le=120)
     chat_timeout_seconds: int = Field(default=90, ge=1, le=180)
     readiness_timeout: float = Field(default=2, gt=0, le=30)
     host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option

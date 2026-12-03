@@ -23,6 +23,8 @@ class Capability(StrEnum):
 class UsageUnit(StrEnum):
     INPUT_TOKEN = "input_token"  # noqa: S105 - metering unit
     OUTPUT_TOKEN = "output_token"  # noqa: S105 - metering unit
+    AUDIO_INPUT_TOKEN = "audio_input_token"  # noqa: S105 - metering unit
+    AUDIO_OUTPUT_TOKEN = "audio_output_token"  # noqa: S105 - metering unit
     AUDIO_INPUT_SECOND = "audio_input_second"
     AUDIO_OUTPUT_SECOND = "audio_output_second"
     IMAGE = "image"
