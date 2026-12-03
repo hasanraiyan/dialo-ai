@@ -20,16 +20,24 @@ class JsonFormatter(logging.Formatter):
         is_config_event = (
             record.name == "app.main" and record.msg == "database_tls_configuration_error"
         )
+        is_chat_event = record.name == "app.chat.service" and record.msg in (
+            "chat_reserved",
+            "chat_accounting_pending",
+        )
         data: dict[str, object] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "severity": record.levelname,
             "logger": record.name,
-            "event": record.msg if is_http_event or is_config_event else "library_log",
+            "event": record.msg
+            if is_http_event or is_config_event or is_chat_event
+            else "library_log",
             "request_id": request_id_context.get(),
         }
         if is_http_event:
             for field in ("method", "route", "status", "duration_ms"):
                 data[field] = record.__dict__.get(field)
+        if is_chat_event:
+            data["inference_id"] = record.__dict__.get("inference_id")
         return json.dumps(data)
 
 

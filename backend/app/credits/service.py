@@ -63,6 +63,7 @@ class Credits:
         capability: Capability,
         maximum: dict[UsageUnit, int],
         duration_seconds: int,
+        required_capabilities: frozenset[Capability] = frozenset(),
     ) -> Reservation:
         if not 1 <= duration_seconds <= 3600 or not maximum or not any(maximum.values()):
             raise CreditError("invalid_reservation")
@@ -74,6 +75,8 @@ class Credits:
             if await db.get(Reservation, request_id):
                 raise CreditError("duplicate_request")
             model, provider, price = await self.catalogue.lookup(db, model_id, capability)
+            if not required_capabilities.issubset(model.capabilities):
+                raise CreditError("unsupported_chat_feature")
             if capability is Capability.LIVE:
                 lease = await db.get(LiveLease, user_id)
                 if lease and lease.expires_at > now:
@@ -225,21 +228,24 @@ class Credits:
             await self._release(db, wallet, item, await clock(db), 0, Decimal(0))
             item.state = "released"
 
+    @staticmethod
+    def _record_provider_id(item: Reservation, provider_request_id: str | None) -> None:
+        if provider_request_id is None:
+            return
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", provider_request_id):
+            raise CreditError("invalid_provider_request_id")
+        if item.provider_request_id not in {None, provider_request_id}:
+            raise CreditError("conflicting_provider_request_id")
+        item.provider_request_id = provider_request_id
+
     async def mark_unknown(
         self, user_id: UUID, request_id: UUID, provider_request_id: str | None = None
     ) -> None:
-        if provider_request_id is not None and not re.fullmatch(
-            r"[A-Za-z0-9._-]{1,160}", provider_request_id
-        ):
-            raise CreditError("invalid_provider_request_id")
         async with self.sessions.begin() as db:
             _, item = await self._owned(db, user_id, request_id)
             if item.state not in {"started", "pending"}:
                 raise CreditError("reservation_not_started")
-            if provider_request_id is not None:
-                if item.provider_request_id not in {None, provider_request_id}:
-                    raise CreditError("conflicting_provider_request_id")
-                item.provider_request_id = provider_request_id
+            self._record_provider_id(item, provider_request_id)
             item.state = "pending"
 
     async def settle(
@@ -248,6 +254,8 @@ class Credits:
         request_id: UUID,
         verified: dict[UsageUnit, int] | None,
         *,
+        final: bool = True,
+        provider_request_id: str | None = None,
         actor: Principal | None = None,
         reason: str | None = None,
     ) -> int | None:
@@ -272,6 +280,7 @@ class Credits:
                 raise CreditError("reservation_not_started")
             if actor is not None and item.state != "pending":
                 raise CreditError("reconciliation_not_pending")
+            self._record_provider_id(item, provider_request_id)
             price = await db.get(PricingVersion, item.price_id)
             if price is None:
                 raise RuntimeError("Pinned pricing row unavailable.")
@@ -279,7 +288,7 @@ class Credits:
             if any(unit in verified and verified[unit] < count for unit, count in previous.items()):
                 raise CreditError("conflicting_settlement")
             amount, cost = price_usage(price, verified)
-            if item.maximum_units.keys() - verified.keys():
+            if not final or item.maximum_units.keys() - verified.keys():
                 if actor is not None:
                     raise CreditError("incomplete_usage")
                 item.usage = {unit.value: count for unit, count in (previous | verified).items()}

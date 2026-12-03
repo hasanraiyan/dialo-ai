@@ -168,3 +168,7 @@ See [catalogue operations and provider checks](docs/catalogue.md).
 ## Credit accounting
 
 See [credit policy, operations and gateway contract](docs/credits.md).
+
+## Chat gateway
+
+See [chat request and streaming contracts](docs/chat-gateway.md).

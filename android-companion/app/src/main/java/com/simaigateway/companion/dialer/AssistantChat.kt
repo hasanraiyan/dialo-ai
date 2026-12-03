@@ -324,8 +324,14 @@ object ChatClient {
         return base + "\nThe user attached this file from their Library: ${file.path} (${file.name}). Use your Library/file tools on ${file.path} to read its contents."
     }
 
-    private fun errorText(code: Int, body: String): String {
-        val detail = try { JSONObject(body).optJSONObject("error")?.optString("message").orEmpty().take(200) } catch (_: Exception) { "" }
+    internal fun errorText(code: Int, body: String): String {
+        val error = try { JSONObject(body).optJSONObject("error") } catch (_: JSONException) { null }
+        val detail = error?.optString("message").orEmpty().take(200)
+        if (detail.isNotBlank() && error?.optString("code") in setOf(
+                "unauthorized", "session_ended", "chat_entitlement_required", "inactive_user",
+                "insufficient_credits", "spending_cap",
+            )
+        ) return detail
         val head = when (code) {
             401, 403 -> "The provider rejected the key."
             404 -> "That model wasn't found. Pick another in Settings → AI."

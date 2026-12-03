@@ -2,36 +2,26 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from contextlib import aclosing
+from contextvars import ContextVar
+from dataclasses import replace
+from typing import Any, Protocol
 
 import httpx
 from pydantic import SecretStr
 
+from app.catalogue.chat_types import ChatEvent as ChatEvent
+from app.catalogue.chat_types import ChatRequest as ChatRequest
+from app.catalogue.chat_types import Finish
+from app.catalogue.chat_types import Message as Message
+from app.catalogue.chat_wire import declaration, gemini_body, gemini_call, openai_delta, openai_turn
 from app.catalogue.schemas import Capability, UsageUnit
 from app.catalogue.secrets import ProviderSettings
 
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
-
-
-@dataclass(frozen=True)
-class Message:
-    role: Literal["user", "assistant"]
-    text: str
-
-
-@dataclass(frozen=True)
-class ChatRequest:
-    messages: tuple[Message, ...]
-    max_output_tokens: int
-    system: str | None = None
-
-
-@dataclass(frozen=True)
-class ChatEvent:
-    text: str = ""
-    finish: Literal["stop", "length", "blocked", "other"] | None = None
-    usage: dict[UsageUnit, int] | None = field(default=None)
+provider_request_id_context: ContextVar[str | None] = ContextVar(
+    "provider_request_id", default=None
+)
 
 
 class ProviderError(Exception):
@@ -74,21 +64,50 @@ def check_status(status: int) -> None:
     raise ProviderError(code)
 
 
+def record_provider_request_id(response: httpx.Response) -> None:
+    value = response.headers.get("x-request-id") or response.headers.get("x-goog-request-id")
+    if value and re.fullmatch(r"[A-Za-z0-9._-]{1,160}", value):
+        provider_request_id_context.set(value)
+
+
 async def sse_data(response: httpx.Response) -> AsyncIterator[str]:
     if response.headers.get("content-type", "").split(";")[0].strip() != "text/event-stream":
         raise ProviderError("invalid_response")
     data: list[str] = []
-    async for line in response.aiter_lines():
-        if not line:
-            if data:
-                yield "\n".join(data)
-                data.clear()
-        elif line.startswith("data:"):
-            data.append(line[5:].removeprefix(" "))
+    event_size = 0
+    buffered = b""
+    async for block in response.aiter_bytes():
+        buffered += block
+        while b"\n" in buffered:
+            line, buffered = buffered.split(b"\n", 1)
+            line = line.removesuffix(b"\r")
+            if not line:
+                if data:
+                    yield "\n".join(data)
+                    data.clear()
+                event_size = 0
+            elif line.startswith(b"data:"):
+                event_size += len(line)
+                if event_size > 1024 * 1024:
+                    raise ProviderError("response_too_large")
+                try:
+                    data.append(line[5:].removeprefix(b" ").decode("utf-8"))
+                except UnicodeError:
+                    raise ProviderError("invalid_response") from None
+        if len(buffered) > 1024 * 1024:
+            raise ProviderError("response_too_large")
+    if buffered or data:
+        raise ProviderError("stream_incomplete")
 
 
 class HTTPChatAdapter(ABC):
-    capabilities = frozenset({Capability.CHAT})
+    capabilities = frozenset(
+        {
+            Capability.CHAT,
+            Capability.CHAT_TOOLS,
+            Capability.CHAT_IMAGE_INPUT,
+        }
+    )
     requires_done_marker = False
 
     def __init__(self, client: httpx.AsyncClient) -> None:
@@ -110,7 +129,7 @@ class HTTPChatAdapter(ABC):
             if "error" in payload:
                 raise ProviderError("upstream_error")
             return self.normalize(payload, stream=stream)
-        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError):
             raise ProviderError("invalid_response") from None
 
     def request(
@@ -118,15 +137,29 @@ class HTTPChatAdapter(ABC):
     ) -> httpx.Request:
         if not _MODEL.fullmatch(model) or request.max_output_tokens < 1 or not request.messages:
             raise ProviderError("invalid_request")
-        return self.build(model, key, request, stream=stream)
+        try:
+            return self.build(model, key, request, stream=stream)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise ProviderError("invalid_request") from None
 
     async def complete(self, model: str, key: SecretStr, request: ChatRequest) -> ChatEvent:
         try:
             response = await self.client.send(
-                self.request(model, key, request, stream=False), follow_redirects=False
+                self.request(model, key, request, stream=False), stream=True, follow_redirects=False
             )
-            check_status(response.status_code)
-            return self.parse(response.text, stream=False)
+            record_provider_request_id(response)
+            try:
+                check_status(response.status_code)
+                raw = bytearray()
+                async for block in response.aiter_bytes():
+                    if len(raw) + len(block) > 4 * 1024 * 1024:
+                        raise ProviderError("response_too_large")
+                    raw.extend(block)
+                return self.parse(raw.decode("utf-8"), stream=False)
+            except UnicodeError:
+                raise ProviderError("invalid_response") from None
+            finally:
+                await response.aclose()
         except httpx.TimeoutException:
             raise ProviderError("upstream_timeout") from None
         except httpx.HTTPError:
@@ -142,6 +175,7 @@ class HTTPChatAdapter(ABC):
                 stream=True,
                 follow_redirects=False,
             )
+            record_provider_request_id(response)
             try:
                 check_status(response.status_code)
                 async for data in sse_data(response):
@@ -151,7 +185,7 @@ class HTTPChatAdapter(ABC):
                         break
                     event = self.parse(data, stream=True)
                     finished |= event.finish is not None
-                    if event.text or event.finish or event.usage:
+                    if event.text or event.finish or event.usage or event.tools:
                         yield event
                 if not finished or self.requires_done_marker:
                     raise ProviderError("stream_incomplete")
@@ -173,7 +207,7 @@ class OpenAIAdapter(HTTPChatAdapter):
     def build(
         self, model: str, key: SecretStr, request: ChatRequest, *, stream: bool
     ) -> httpx.Request:
-        messages = [{"role": msg.role, "content": msg.text} for msg in request.messages]
+        messages = [openai_turn(msg) for msg in request.messages]
         if request.system:
             messages.insert(0, {"role": "system", "content": request.system})
         body = {
@@ -182,6 +216,11 @@ class OpenAIAdapter(HTTPChatAdapter):
             "max_completion_tokens": request.max_output_tokens,
             "stream": stream,
         }
+        if request.tools:
+            body["tools"] = [
+                {"type": "function", "function": declaration(tool, gemini=False)}
+                for tool in request.tools
+            ]
         if stream:
             body["stream_options"] = {"include_usage": True}
         return self.client.build_request(
@@ -197,21 +236,27 @@ class OpenAIAdapter(HTTPChatAdapter):
         if stream and choices == [] and metrics:
             return ChatEvent(usage=metrics)
         choice = choices[0]
-        text = choice["delta" if stream else "message"].get("content")
+        message = choice["delta" if stream else "message"]
+        text = message.get("content")
+        tools = tuple(
+            openai_delta(call, call.get("index") if stream else index)
+            for index, call in enumerate(message.get("tool_calls") or [])
+        )
         if text is not None and not isinstance(text, str):
             raise ValueError
         finish = choice.get("finish_reason")
-        reason: Literal["stop", "length", "blocked", "other"] | None = None
+        reason: Finish | None = None
         if finish is not None:
-            reasons: dict[str, Literal["stop", "length", "blocked", "other"]] = {
+            reasons: dict[str, Finish] = {
                 "stop": "stop",
                 "length": "length",
                 "content_filter": "blocked",
+                "tool_calls": "tool_calls",
             }
             reason = reasons.get(finish, "other")
         if not stream and reason is None:
             raise ValueError
-        return ChatEvent(text or "", reason, metrics)
+        return ChatEvent(text or "", reason, metrics, tools)
 
 
 class GeminiAdapter(HTTPChatAdapter):
@@ -222,18 +267,7 @@ class GeminiAdapter(HTTPChatAdapter):
     def build(
         self, model: str, key: SecretStr, request: ChatRequest, *, stream: bool
     ) -> httpx.Request:
-        body = {
-            "contents": [
-                {
-                    "role": "model" if msg.role == "assistant" else "user",
-                    "parts": [{"text": msg.text}],
-                }
-                for msg in request.messages
-            ],
-            "generationConfig": {"maxOutputTokens": request.max_output_tokens},
-        }
-        if request.system:
-            body["systemInstruction"] = {"parts": [{"text": request.system}]}
+        body = gemini_body(request)
         method = "streamGenerateContent" if stream else "generateContent"
         return self.client.build_request(
             "POST",
@@ -261,10 +295,14 @@ class GeminiAdapter(HTTPChatAdapter):
         candidate = candidates[0]
         parts = candidate.get("content", {}).get("parts", [])
         text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+        tools = tuple(
+            gemini_call(part, index)
+            for index, part in enumerate(part for part in parts if "functionCall" in part)
+        )
         finish = candidate.get("finishReason")
-        reason: Literal["stop", "length", "blocked", "other"] | None = None
+        reason: Finish | None = None
         if finish is not None:
-            reasons: dict[str, Literal["stop", "length", "blocked", "other"]] = {
+            reasons: dict[str, Finish] = {
                 "STOP": "stop",
                 "MAX_TOKENS": "length",
                 "SAFETY": "blocked",
@@ -275,4 +313,24 @@ class GeminiAdapter(HTTPChatAdapter):
             reason = reasons.get(finish, "other")
         if not stream and reason is None:
             raise ValueError
-        return ChatEvent(text, reason, metrics)
+        if tools and reason == "stop":
+            reason = "tool_calls"
+        return ChatEvent(text, reason, metrics, tools)
+
+    async def stream(
+        self, model: str, key: SecretStr, request: ChatRequest
+    ) -> AsyncGenerator[ChatEvent, None]:
+        index = 0
+        async with aclosing(super().stream(model, key, request)) as events:
+            async for event in events:
+                if event.tools:
+                    event = replace(
+                        event,
+                        tools=tuple(
+                            replace(call, index=index + i) for i, call in enumerate(event.tools)
+                        ),
+                    )
+                    index += len(event.tools)
+                if index and event.finish == "stop":
+                    event = replace(event, finish="tool_calls")
+                yield event
