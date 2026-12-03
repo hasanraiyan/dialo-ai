@@ -172,3 +172,7 @@ See [credit policy, operations and gateway contract](docs/credits.md).
 ## Chat gateway
 
 See [chat request and streaming contracts](docs/chat-gateway.md).
+
+## Live gateway
+
+See [Gemini Live protocol, budgets, and smoke testing](docs/live-gateway.md).

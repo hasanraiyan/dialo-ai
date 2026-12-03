@@ -13,6 +13,7 @@ from app.api.catalogue import router as catalogue_router
 from app.api.chat import router as chat_router
 from app.api.credits import router as credits_router
 from app.api.health import router
+from app.api.live import router as live_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -29,6 +30,7 @@ from app.credits.recovery import recovery
 from app.credits.service import Credits
 from app.credits.wallet import CreditAccountHooks
 from app.db.session import Database
+from app.live.upstream import Connector, gemini_connection
 
 _logger = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ def create_app(
     *,
     identity_verifier: IdentityVerifier | None = None,
     account_hooks: AccountHooks | None = None,
+    live_connector: Connector = gemini_connection,
 ) -> FastAPI:
     config = settings if settings is not None else load_settings()
     if config.environment == "production" and config.auth is None:
@@ -92,6 +95,9 @@ def create_app(
         openapi_url="/openapi.json" if config.environment == "local" else None,
         redirect_slashes=False,
     )
+    app.state.live_connector = live_connector
+    app.state.live_timeout = config.live_timeout_seconds
+    app.state.live_idle_timeout = config.live_idle_timeout_seconds
     app.state.chat_timeout = config.chat_timeout_seconds
     app.state.readiness_timeout = config.readiness_timeout
     if config.auth is not None:
@@ -113,5 +119,6 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(catalogue_router)
     app.include_router(chat_router)
+    app.include_router(live_router)
     app.include_router(credits_router)
     return app

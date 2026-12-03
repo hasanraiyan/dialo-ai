@@ -260,6 +260,8 @@ class OpenAIAdapter(HTTPChatAdapter):
 
 
 class GeminiAdapter(HTTPChatAdapter):
+    capabilities = HTTPChatAdapter.capabilities | {Capability.LIVE}
+
     def __init__(self, client: httpx.AsyncClient, settings: ProviderSettings) -> None:
         super().__init__(client)
         self.base_url = settings.gemini_base_url

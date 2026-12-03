@@ -13,7 +13,7 @@ _METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT
 _REQUEST_ID_HEADER = "x-request-id"
 
 
-def _get_request_id(scope: Scope) -> str:
+def request_id_from_scope(scope: Scope) -> str:
     supplied = Headers(scope=scope).getlist(_REQUEST_ID_HEADER)
     if len(supplied) == 1 and len(supplied[0]) == 36:
         try:
@@ -34,7 +34,7 @@ class RequestMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_id = _get_request_id(scope)
+        request_id = request_id_from_scope(scope)
         token = request_id_context.set(request_id)
         scope.setdefault("state", {})["request_id"] = request_id
         started_at = perf_counter()

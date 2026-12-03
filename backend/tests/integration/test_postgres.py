@@ -37,7 +37,7 @@ async def test_baseline_migration_is_repeatable_and_reversible(
         async with database.sessions() as session:
             assert (
                 await session.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0004_credits"
+                == "0005_live_usage"
             )
             assert await session.scalar(text("SELECT to_regclass('users')::text")) == "users"
         alembic(integration_settings, "check")
