@@ -1,6 +1,15 @@
 # Dialo Cloud Website (`website/`)
 
-Phase 11A foundation and design system for Dialo Cloud, built with Next.js, TypeScript, Tailwind CSS v4, and shadcn/ui.
+Dialo’s public Android and Cloud beta website, built with Next.js, TypeScript, Tailwind CSS v4, and shadcn/ui.
+
+## Public pages
+
+The public site is prerendered and requires no backend configuration. It includes the overview at `/`, product features at `/features`, the Cloud and BYOK comparison at `/cloud`, download and preregistration status at `/download`, setup at `/docs`, draft legal pages at `/privacy` and `/terms`, and support at `/support`.
+
+- Keep download and signup status in `app/(public)/download/page.tsx` until official destinations and beta availability are verified.
+- Have the owner review the privacy and terms drafts before launch. Confirm provider disclosures, retention and deletion details, and private support contact information.
+- The canonical origin in `app/layout.tsx` uses the website domain planned in `backend/PLAN.md`. Confirm domain ownership and HTTPS before deployment. Public pages share a generated social preview at `/opengraph-image`.
+- For a release smoke test, run `pnpm build` and `pnpm start`. Visit every public route and verify the preview image loads. On a narrow viewport, tab from the skip link into the navigation drawer, open it, follow a link, and confirm it closes. Repeat on desktop and check light, dark, and system theme selections.
 
 ## Scope & Implementation Boundaries
 
