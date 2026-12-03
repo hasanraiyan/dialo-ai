@@ -35,8 +35,15 @@ export const USER_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [
 ];
 
 export const ADMIN_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [
-  { href: "/admin", label: "Operations Overview" },
-  { href: "/admin#catalogue", label: "Model Catalogue" },
-  { href: "/admin#health", label: "System Health" },
+  { href: "/admin", label: "Operations overview", group: "Workspace" },
+  { href: "/admin/users", label: "Users", group: "Workspace" },
+  { href: "/admin/providers", label: "Providers", group: "Workspace" },
+  { href: "/admin/models", label: "Model catalogue", group: "Catalogue" },
+  { href: "/admin/pricing", label: "Pricing", group: "Catalogue" },
+  { href: "/admin/credits", label: "Credits & reconciliation", group: "Operations" },
+  { href: "/admin/usage", label: "Usage & spend", group: "Operations" },
+  { href: "/admin/traces", label: "Traces", group: "Operations" },
+  { href: "/admin/settings", label: "Settings & flags", group: "Administration" },
+  { href: "/admin/audit", label: "Audit log", group: "Administration" },
   { href: "/dashboard", label: "User Dashboard" },
 ];
