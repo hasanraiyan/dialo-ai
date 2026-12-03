@@ -3,7 +3,11 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu } from "lucide-react";
+import {
+  Activity, ArrowDownUp, AudioLines, Box, CircleUserRound, CreditCard,
+  LayoutGrid, LogIn, Menu, MessagesSquare, Monitor, Settings2, Shield,
+  type LucideIcon,
+} from "lucide-react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +29,21 @@ export interface DashboardShellProps {
   children: React.ReactNode;
 }
 
+const DASHBOARD_ICONS: Record<string, LucideIcon> = {
+  "/dashboard": LayoutGrid,
+  "/dashboard/credits": CreditCard,
+  "/dashboard/models": Box,
+  "/dashboard/usage": Activity,
+  "/dashboard/transactions": ArrowDownUp,
+  "/dashboard/conversations": MessagesSquare,
+  "/dashboard/traces": AudioLines,
+  "/dashboard/profile": CircleUserRound,
+  "/dashboard/sessions": Monitor,
+  "/dashboard/preferences": Settings2,
+  "/dashboard/account": Shield,
+  "/dashboard/sign-in": LogIn,
+};
+
 function SidebarNav({
   navItems,
   pathname,
@@ -36,24 +55,34 @@ function SidebarNav({
 }) {
   return (
     <nav aria-label="Dashboard navigation" className="flex flex-col gap-1">
-      {navItems.map((item) => {
+      {navItems.map((item, index) => {
         const baseHref = item.href.split("#")[0];
-        const active = pathname === item.href || (item.href === baseHref && pathname === baseHref);
+        const active = pathname === item.href || (
+          item.href.startsWith("/dashboard/") && pathname.startsWith(`${item.href}/`)
+        );
+        const Icon = DASHBOARD_ICONS[baseHref];
         return (
-          <Link
-            key={item.href}
-            href={item.href}
-            aria-current={active ? "page" : undefined}
-            onClick={onNavigate}
-            className={cn(
-              "rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              active
-                ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+          <React.Fragment key={item.href}>
+            {item.group && item.group !== navItems[index - 1]?.group && (
+              <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground first:pt-0">
+                {item.group}
+              </p>
             )}
-          >
-            {item.label}
-          </Link>
+            <Link
+              href={item.href}
+              aria-current={active ? "page" : undefined}
+              onClick={onNavigate}
+              className={cn(
+                "flex min-h-8 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                active
+                  ? "bg-primary/10 text-primary dark:bg-primary/25 dark:text-blue-200"
+                  : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+              )}
+            >
+              {Icon && <Icon className="size-4 shrink-0" aria-hidden="true" />}
+              {item.label}
+            </Link>
+          </React.Fragment>
         );
       })}
     </nav>
@@ -66,8 +95,10 @@ export function DashboardShell({
   navItems,
   children,
 }: DashboardShellProps) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const isUserDashboard = roleBadge === "User (Mock)";
+  const AreaLabel = isUserDashboard ? "span" : "h1";
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -80,7 +111,7 @@ export function DashboardShell({
 
       <aside
         aria-label={`${areaLabel} sidebar`}
-        className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar p-4 md:flex md:flex-col md:justify-between"
+        className="hidden w-55 shrink-0 border-r border-sidebar-border bg-sidebar p-4 md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:justify-between md:overflow-y-auto lg:w-60"
       >
         <div className="space-y-6">
           <div className="flex items-center justify-between gap-2 px-1">
@@ -93,12 +124,12 @@ export function DashboardShell({
               </span>
               <span>Dialo Cloud</span>
             </Link>
-            <Badge variant="outline">{roleBadge}</Badge>
+            {!isUserDashboard && <Badge variant="outline">{roleBadge}</Badge>}
           </div>
           <SidebarNav navItems={navItems} pathname={pathname} />
         </div>
-        <p className="px-2 text-xs text-muted-foreground">
-          Development mock shell. Not a production authorization boundary.
+        <p className="mt-5 border-t border-sidebar-border px-2 pt-4 text-xs text-muted-foreground">
+          {isUserDashboard ? "Preview changes reset on reload." : "Development mock shell. Not a production authorization boundary."}
         </p>
       </aside>
 
@@ -119,11 +150,11 @@ export function DashboardShell({
                     </Button>
                   }
                 />
-                <SheetContent side="left" className="w-72">
+                <SheetContent side="left" className="w-72 max-w-[90vw] overflow-y-auto">
                   <SheetHeader>
                     <SheetTitle>{areaLabel}</SheetTitle>
                   </SheetHeader>
-                  <div className="mt-6">
+                  <div className="mt-2 px-3 pb-5">
                     <SidebarNav
                       navItems={navItems}
                       pathname={pathname}
@@ -133,11 +164,11 @@ export function DashboardShell({
                 </SheetContent>
               </Sheet>
             </div>
-            <h1 className="text-base font-semibold tracking-tight sm:text-lg">
+            <AreaLabel className="text-base font-semibold tracking-tight sm:text-lg">
               {areaLabel}
-            </h1>
+            </AreaLabel>
             <Badge variant="secondary" className="hidden sm:inline-flex">
-              {roleBadge}
+              {isUserDashboard ? "Mock preview" : roleBadge}
             </Badge>
           </div>
           <ThemeToggle />
@@ -145,7 +176,8 @@ export function DashboardShell({
 
         <main
           id="dashboard-main"
-          className="flex-1 p-4 sm:p-6 lg:p-8"
+          tabIndex={-1}
+          className="min-w-0 flex-1 scroll-mt-16 p-4 sm:p-6 lg:p-8"
         >
           <div className="mx-auto max-w-6xl space-y-6">{children}</div>
         </main>

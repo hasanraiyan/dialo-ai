@@ -25,4 +25,8 @@ export function createMockServices(): WebsiteServices {
   };
 }
 
-export const services: WebsiteServices = createMockServices();
+// Shared consumers use only stateless services. Account state belongs to a preview instance.
+export const services: Pick<WebsiteServices, "admin" | "catalogue"> = {
+  admin: new MockAdminService(),
+  catalogue: new MockCatalogueService(),
+};

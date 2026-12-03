@@ -103,3 +103,21 @@ export function getWebsiteEnv(): WebsiteEnv {
 export function resetEnvCacheForTesting(): void {
   cachedEnv = null;
 }
+
+export function isDashboardPreviewEnabled(
+  raw: Record<string, string | undefined>
+): boolean {
+  if (
+    raw.DIALO_ENABLE_DASHBOARD_PREVIEW !== "true" ||
+    (raw.NEXT_PUBLIC_DATA_MODE ?? "mock") !== "mock" ||
+    raw.NEXT_PUBLIC_APP_ENV === "production"
+  ) {
+    return false;
+  }
+
+  if (raw.VERCEL_ENV !== undefined || raw.VERCEL === "1") {
+    return raw.VERCEL === "1" && raw.VERCEL_ENV === "preview";
+  }
+
+  return raw.NODE_ENV === "development";
+}

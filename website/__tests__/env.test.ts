@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EnvValidationError, validateEnv } from "@/lib/env";
+import { EnvValidationError, isDashboardPreviewEnabled, validateEnv } from "@/lib/env";
 
 describe("validateEnv", () => {
   it("accepts default mock configuration without API URL", () => {
@@ -39,5 +39,42 @@ describe("validateEnv", () => {
         NEXT_PUBLIC_API_BASE_URL: "not-a-url",
       })
     ).toThrowError(EnvValidationError);
+  });
+});
+
+describe("isDashboardPreviewEnabled", () => {
+  const optedIn = { DIALO_ENABLE_DASHBOARD_PREVIEW: "true" };
+
+  it("requires an explicit local development opt-in", () => {
+    expect(isDashboardPreviewEnabled({ NODE_ENV: "development" })).toBe(false);
+    expect(isDashboardPreviewEnabled({ ...optedIn, NODE_ENV: "development" })).toBe(true);
+    expect(isDashboardPreviewEnabled({ ...optedIn, NODE_ENV: "test" })).toBe(false);
+  });
+
+  it("permits opted-in Vercel Preview and blocks deployed production", () => {
+    const deployed = { ...optedIn, NODE_ENV: "production", VERCEL: "1" };
+    expect(isDashboardPreviewEnabled({ ...deployed, VERCEL_ENV: "preview" })).toBe(true);
+    for (const VERCEL_ENV of ["production", "development", undefined]) {
+      expect(isDashboardPreviewEnabled({ ...deployed, VERCEL_ENV })).toBe(false);
+    }
+  });
+
+  it("fails closed for an API data mode or presentation-only environment", () => {
+    expect(isDashboardPreviewEnabled({
+      ...optedIn,
+      NODE_ENV: "development",
+      NEXT_PUBLIC_DATA_MODE: "api",
+    })).toBe(false);
+    expect(isDashboardPreviewEnabled({
+      ...optedIn,
+      NODE_ENV: "production",
+      NEXT_PUBLIC_APP_ENV: "development",
+      VERCEL_ENV: "preview",
+    })).toBe(false);
+    expect(isDashboardPreviewEnabled({
+      ...optedIn,
+      NODE_ENV: "development",
+      NEXT_PUBLIC_APP_ENV: "production",
+    })).toBe(false);
   });
 });
