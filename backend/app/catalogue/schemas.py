@@ -18,6 +18,7 @@ class Capability(StrEnum):
     CHAT_IMAGE_INPUT = "chat_image_input"
     LIVE = "live"
     IMAGE = "image"
+    IMAGE_EDIT = "image_edit"
 
 
 class UsageUnit(StrEnum):
@@ -28,6 +29,8 @@ class UsageUnit(StrEnum):
     AUDIO_INPUT_SECOND = "audio_input_second"
     AUDIO_OUTPUT_SECOND = "audio_output_second"
     IMAGE = "image"
+    IMAGE_INPUT_TOKEN = "image_input_token"  # noqa: S105 - metering unit
+    IMAGE_OUTPUT_TOKEN = "image_output_token"  # noqa: S105 - metering unit
 
 
 class Input(BaseModel):
@@ -58,6 +61,8 @@ class ModelConfig(Input):
 
     @model_validator(mode="after")
     def valid_chat_features(self) -> Self:
+        if Capability.IMAGE_EDIT in self.capabilities and Capability.IMAGE not in self.capabilities:
+            raise ValueError("Image edits require the image capability.")
         features = {Capability.CHAT_TOOLS, Capability.CHAT_IMAGE_INPUT}
         if features & self.capabilities and Capability.CHAT not in self.capabilities:
             raise ValueError("Chat features require the chat capability.")

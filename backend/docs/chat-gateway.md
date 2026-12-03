@@ -1,7 +1,7 @@
 # Dialo Cloud chat gateway
 
 Use the Dialo API base URL with the `/v1` suffix and a Dialo Android session access
-token as the bearer credential. `GET /v1/models` returns enabled, priced chat models
+token as the bearer credential. `GET /v1/models` returns enabled, priced inference models
 to authenticated sessions. Send the returned model ID to `POST /v1/chat/completions`.
 Web sessions can use the model catalogue and account APIs. Cloud chat requires an
 Android session. Google ID tokens and upstream provider keys are separate credentials.

@@ -102,6 +102,13 @@ class Reservation(Base):
         CheckConstraint("state IN ('held', 'started', 'pending', 'settled', 'released')"),
         Index("ix_credit_reservation_recovery", "state", "recover_at"),
         Index("ix_credit_usage_owner", "user_id", "id"),
+        Index(
+            "uq_credit_reservation_idempotency",
+            "user_id",
+            "idempotency_digest",
+            unique=True,
+            postgresql_where=text("idempotency_digest IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -124,6 +131,7 @@ class Reservation(Base):
     actual_cost: Mapped[Decimal | None] = mapped_column(COST)
     unclassified_input: Mapped[int] = mapped_column(BigInteger, server_default="0")
     unclassified_output: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    idempotency_digest: Mapped[str | None] = mapped_column(String(64))
     provider_request_id: Mapped[str | None] = mapped_column(String(160))
 
 

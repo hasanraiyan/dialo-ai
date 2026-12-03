@@ -64,6 +64,7 @@ class Credits:
         maximum: dict[UsageUnit, int],
         duration_seconds: int,
         required_capabilities: frozenset[Capability] = frozenset(),
+        idempotency_digest: str | None = None,
     ) -> Reservation:
         if not 1 <= duration_seconds <= 3600 or not maximum or not any(maximum.values()):
             raise CreditError("invalid_reservation")
@@ -74,9 +75,20 @@ class Credits:
             await expire(db, wallet, now)
             if await db.get(Reservation, request_id):
                 raise CreditError("duplicate_request")
+            if idempotency_digest is not None and await db.scalar(
+                select(Reservation.id).where(
+                    Reservation.user_id == user_id,
+                    Reservation.idempotency_digest == idempotency_digest,
+                )
+            ):
+                raise CreditError("duplicate_request")
             model, provider, price = await self.catalogue.lookup(db, model_id, capability)
             if not required_capabilities.issubset(model.capabilities):
-                raise CreditError("unsupported_chat_feature")
+                raise CreditError(
+                    "unsupported_image_operation"
+                    if capability is Capability.IMAGE
+                    else "unsupported_chat_feature"
+                )
             if capability is Capability.LIVE:
                 lease = await db.get(LiveLease, user_id)
                 if lease and lease.expires_at > now:
@@ -121,6 +133,7 @@ class Credits:
                 capability=capability.value,
                 credits=credits,
                 provider_cost=cost,
+                idempotency_digest=idempotency_digest,
                 allocations=allocations,
                 maximum_units={unit.value: count for unit, count in maximum.items()},
                 state="held",

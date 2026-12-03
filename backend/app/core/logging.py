@@ -28,19 +28,23 @@ class JsonFormatter(logging.Formatter):
             "live_started",
             "live_accounting_pending",
         )
+        is_image_event = record.name == "app.images.service" and record.msg in (
+            "image_reserved",
+            "image_accounting_pending",
+        )
         data: dict[str, object] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "severity": record.levelname,
             "logger": record.name,
             "event": record.msg
-            if is_http_event or is_config_event or is_chat_event or is_live_event
+            if is_http_event or is_config_event or is_chat_event or is_live_event or is_image_event
             else "library_log",
             "request_id": request_id_context.get(),
         }
         if is_http_event:
             for field in ("method", "route", "status", "duration_ms"):
                 data[field] = record.__dict__.get(field)
-        if is_chat_event or is_live_event:
+        if is_chat_event or is_live_event or is_image_event:
             data["inference_id"] = record.__dict__.get("inference_id")
         return json.dumps(data)
 
