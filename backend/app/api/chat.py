@@ -26,6 +26,7 @@ from app.core.logging import request_id_context
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
 from app.images.adapter import BILLING_UNITS, OPENAI_IMAGE_MODELS
+from app.observability.service import parse_trace_context
 
 router = APIRouter(prefix="/v1", tags=["inference"])
 
@@ -334,12 +335,25 @@ async def chat(request: Request, db: Db) -> Response:
         principal = await current_principal(request, auth, db)
         payload = await read_payload(request)
         credits = cast(Credits, request.app.state.credits)
+        trace_id, parent_span_id = parse_trace_context(
+            request.headers.getlist("x-dialo-trace-id"),
+            request.headers.getlist("x-dialo-parent-span-id"),
+        )
 
         async def check() -> None:
             async with credits.sessions() as session:
                 await auth.authenticate_identity(session, principal.identity)
 
-        flight = await prepare(credits, principal, payload, check, request.app.state.chat_timeout)
+        flight = await prepare(
+            credits,
+            principal,
+            payload,
+            check,
+            request.app.state.chat_timeout,
+            trace_id,
+            parent_span_id,
+            request.app.state.trace_retention_days,
+        )
     except (
         HTTPException,
         InvalidCredential,
@@ -350,7 +364,12 @@ async def chat(request: Request, db: Db) -> Response:
         ClientDisconnect,
     ) as error:
         return error_reply(error)
-    headers = {"Cache-Control": "no-store", "X-Dialo-Inference-ID": str(flight.id)}
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Dialo-Inference-ID": str(flight.id),
+        "X-Dialo-Trace-ID": str(flight.trace_id),
+        "X-Dialo-Backend-Span-ID": str(flight.backend_span_id),
+    }
     if payload.stream:
         headers["X-Accel-Buffering"] = "no"
         return ChatStreamResponse(
@@ -365,6 +384,8 @@ async def chat(request: Request, db: Db) -> Response:
     except (ProviderError, CreditError, InvalidCredential) as error:
         response = error_reply(error)
         response.headers["X-Dialo-Inference-ID"] = str(flight.id)
+        response.headers["X-Dialo-Trace-ID"] = str(flight.trace_id)
+        response.headers["X-Dialo-Backend-Span-ID"] = str(flight.backend_span_id)
         return response
     finally:
         watcher.cancel()

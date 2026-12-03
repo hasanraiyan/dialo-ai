@@ -21,6 +21,7 @@ from app.chat.schemas import Completion
 from app.core.identifiers import new_uuid7
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
+from app.observability.service import schedule_backend_span
 
 _LOG = logging.getLogger(__name__)
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,12000}")
@@ -123,10 +124,15 @@ class Flight:
         request: ChatRequest,
         check: Callable[[], Awaitable[None]],
         stream: bool,
+        trace_id: UUID,
+        parent_span_id: UUID | None,
+        provider: str,
+        trace_retention_days: int,
     ) -> None:
         self.credits = credits
         self.user_id = user_id
         self.id = request_id
+        self.backend_span_id = new_uuid7()
         self.model = public_model
         self.upstream_model = upstream_model
         self.adapter = adapter
@@ -134,6 +140,12 @@ class Flight:
         self.request = request
         self.check = check
         self.streaming = stream
+        self.trace_id = trace_id
+        self.parent_span_id = parent_span_id
+        self.provider = provider
+        self.trace_retention_days = trace_retention_days
+        self.started_at = datetime.now(UTC)
+        self.error_code: str | None = None
         self.result = TurnResult({tool.name for tool in request.tools})
         self.created = int(datetime.now(UTC).timestamp())
         self._queue: asyncio.Queue[ChatEvent] = asyncio.Queue(maxsize=1)
@@ -185,12 +197,18 @@ class Flight:
                 self.result.validate()
                 success = True
         except TimeoutError:
+            self.error_code = "upstream_timeout"
             raise ProviderError("upstream_timeout") from None
+        except ProviderError as error:
+            self.error_code = error.code
+            raise
         except (SQLAlchemyError, OSError):
+            self.error_code = "authorization_unavailable"
             raise ProviderError("authorization_unavailable") from None
         except asyncio.CancelledError:
             if self._interrupt is None:
                 raise
+            self.error_code = self._interrupt
             raise ProviderError(self._interrupt) from None
         finally:
             self._accounting = True
@@ -200,7 +218,38 @@ class Flight:
                 watcher.cancel()
                 with suppress(asyncio.CancelledError):
                     await watcher
-            await self._finalize(started, success)
+            try:
+                await self._finalize(started, success)
+            finally:
+                schedule_backend_span(
+                    self.credits.sessions,
+                    self.user_id,
+                    self.trace_id,
+                    self.backend_span_id,
+                    self.parent_span_id,
+                    "chat.inference",
+                    self.started_at,
+                    datetime.now(UTC),
+                    "ok" if success else "error",
+                    self.model,
+                    self.provider,
+                    {str(unit): amount for unit, amount in self.result.usage.items()}
+                    if self.result.usage
+                    else None,
+                    self.error_code if not success else None,
+                    self.trace_retention_days,
+                    self._trace_content(),
+                    self.id,
+                )
+
+    def _trace_content(self) -> str:
+        parts = [
+            f"user: {message.text}"
+            for message in self.request.messages
+            if message.role == "user" and message.text
+        ]
+        parts.extend(f"assistant: {part}" for part in self.result.parts if part)
+        return "\n".join(parts)
 
     async def _finalize(self, started: bool, success: bool) -> None:
         try:
@@ -269,6 +318,9 @@ async def prepare(
     payload: Completion,
     check: Callable[[], Awaitable[None]],
     duration: int,
+    trace_id: UUID,
+    parent_span_id: UUID | None,
+    trace_retention_days: int,
 ) -> Flight:
     if principal.session.client != Client.ANDROID:
         raise CreditError("chat_entitlement_required")
@@ -297,6 +349,7 @@ async def prepare(
             raise CreditError("unsupported_chat_feature")
         key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
         adapter = credits.catalogue.adapters[provider.adapter]
+        provider_name = provider.adapter
         upstream_model = model.upstream_id
         max_seconds = min(duration, model.limits.get("max_session_seconds") or duration)
     request_id = new_uuid7()
@@ -321,4 +374,8 @@ async def prepare(
         normalized,
         check,
         payload.stream,
+        trace_id,
+        parent_span_id,
+        provider_name,
+        trace_retention_days,
     )

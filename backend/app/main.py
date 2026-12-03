@@ -1,6 +1,7 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI
@@ -15,6 +16,7 @@ from app.api.credits import router as credits_router
 from app.api.health import router
 from app.api.images import router as images_router
 from app.api.live import router as live_router
+from app.api.observability import router as observability_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -33,6 +35,7 @@ from app.credits.wallet import CreditAccountHooks
 from app.db.session import Database
 from app.images.adapter import ImageAdapter, OpenAIImages
 from app.live.upstream import Connector, gemini_connection
+from app.observability.retention import retention_worker
 
 _logger = logging.getLogger(__name__)
 
@@ -51,12 +54,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        retention_task: asyncio.Task[None] | None = None
         try:
             database = Database(config)
         except ConfigurationError:
             _logger.error("database_tls_configuration_error")
             raise
         app.state.database = database
+        app.state.history_retention_days = config.history_retention_days
+        app.state.trace_retention_days = config.trace_retention_days
+        if config.environment != "test":
+            retention_task = asyncio.create_task(
+                retention_worker(database.sessions, config.retention_cleanup_interval_seconds)
+            )
         app.state.auth = None
         try:
             async with httpx.AsyncClient(
@@ -91,6 +101,10 @@ def create_app(
                         )
                         yield
         finally:
+            if retention_task is not None:
+                retention_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await retention_task
             await database.close()
 
     app = FastAPI(
@@ -113,9 +127,21 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(config.auth.browser_origins),
             allow_credentials=True,
-            allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Authorization", "Content-Type", "X-Dialo-CSRF", "X-Request-ID"],
-            expose_headers=["X-Request-ID", "X-Dialo-Inference-ID"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Dialo-CSRF",
+                "X-Request-ID",
+                "X-Dialo-Trace-ID",
+                "X-Dialo-Parent-Span-ID",
+            ],
+            expose_headers=[
+                "X-Request-ID",
+                "X-Dialo-Inference-ID",
+                "X-Dialo-Trace-ID",
+                "X-Dialo-Backend-Span-ID",
+            ],
         )
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
@@ -130,4 +156,5 @@ def create_app(
     app.include_router(images_router)
     app.include_router(live_router)
     app.include_router(credits_router)
+    app.include_router(observability_router)
     return app

@@ -180,3 +180,7 @@ See [Gemini Live protocol, budgets, and smoke testing](docs/live-gateway.md).
 ## Image gateway
 
 See [image requests, model eligibility, and billing](docs/image-gateway.md).
+
+## Cloud history and tracing
+
+See [consent, history, trace ingestion, access auditing, and retention](docs/history-tracing.md). Apply the new database migration with `python -m alembic upgrade head`.

@@ -11,6 +11,7 @@ from app.auth.types import Role
 from app.core.identifiers import new_uuid7
 from app.credits.config import MAX_SUBUNITS, CreditSettings
 from app.credits.models import CreditTransaction, Grant, StarterPolicy, Wallet
+from app.observability.service import erase_user_records
 
 
 class CreditError(Exception):
@@ -219,5 +220,6 @@ class CreditAccountHooks(AccountHooks):
             await self.downstream.initialize(db, user_id)
 
     async def erase(self, db: AsyncSession, user_id: UUID) -> None:
+        await erase_user_records(db, user_id)
         if self.downstream is not None:
             await self.downstream.erase(db, user_id)

@@ -4,6 +4,7 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import cast
+from uuid import UUID
 
 from anyio import CancelScope
 from fastapi import APIRouter, Request
@@ -23,6 +24,7 @@ from app.credits.wallet import CreditError
 from app.images.adapter import ImageAdapter
 from app.images.protocol import parse_request
 from app.images.service import ImageFlight, prepare
+from app.observability.service import parse_trace_context, schedule_backend_span
 
 router = APIRouter(prefix="/v1/images", tags=["inference"])
 
@@ -46,6 +48,10 @@ async def run(request: Request, db: Db, *, edit: bool) -> Response:
         auth = get_auth(request)
         principal = await current_principal(request, auth, db)
         payload = await parse_request(request, edit=edit)
+        trace_id, parent_span_id = parse_trace_context(
+            request.headers.getlist("x-dialo-trace-id"),
+            request.headers.getlist("x-dialo-parent-span-id"),
+        )
         credits = cast(Credits, request.app.state.credits)
         adapters = cast(dict[str, ImageAdapter], request.app.state.image_adapters)
         flight = await prepare(
@@ -70,11 +76,15 @@ async def run(request: Request, db: Db, *, edit: bool) -> Response:
         async with credits.sessions() as session:
             await auth.authenticate_identity(session, principal.identity)
 
-    return await execute(request, flight, check)
+    return await execute(request, flight, check, trace_id, parent_span_id)
 
 
 async def execute(
-    request: Request, flight: ImageFlight, check: Callable[[], Awaitable[None]]
+    request: Request,
+    flight: ImageFlight,
+    check: Callable[[], Awaitable[None]],
+    trace_id: UUID,
+    parent_span_id: UUID | None,
 ) -> Response:
     async def recheck() -> None:
         while True:
@@ -104,7 +114,44 @@ async def execute(
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             accounted = await flight.finalize()
-    headers = {"Cache-Control": "no-store", "X-Dialo-Inference-ID": str(flight.id)}
+    status = "ok" if failure is None and accounted and payload is not None else "error"
+    usage = (
+        {str(unit): amount for unit, amount in flight.result.usage.items()}
+        if flight.result is not None and flight.result.usage
+        else None
+    )
+    error_code = None
+    if status != "ok":
+        if isinstance(failure, ProviderError):
+            error_code = failure.code
+        elif isinstance(failure, CreditError):
+            error_code = str(failure)
+        elif isinstance(failure, (InvalidCredential, SQLAlchemyError, OSError)):
+            error_code = "authorization_unavailable"
+    schedule_backend_span(
+        flight.credits.sessions,
+        flight.user,
+        trace_id,
+        flight.backend_span_id,
+        parent_span_id,
+        "image.inference",
+        flight.started_at,
+        datetime.now(UTC),
+        status,
+        flight.request.options.model,
+        flight.provider,
+        usage,
+        error_code,
+        request.app.state.trace_retention_days,
+        flight.request.options.prompt,
+        flight.id,
+    )
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Dialo-Inference-ID": str(flight.id),
+        "X-Dialo-Trace-ID": str(trace_id),
+        "X-Dialo-Backend-Span-ID": str(flight.backend_span_id),
+    }
     if failure is not None or not accounted or payload is None:
         problem = failure or ProviderError("accounting_unavailable")
         if isinstance(problem, (SQLAlchemyError, OSError)):

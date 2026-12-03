@@ -190,7 +190,7 @@ Use encrypted PostgreSQL connectivity with certificate verification and least-pr
 | Ledger/usage | Retain necessary ledger records; configurable operational retention; pseudonymize retained records after deletion |
 | Logs | Structured operational metadata only, never prompts, responses, audio, access/refresh tokens or secrets |
 
-History opt-in and sensitive trace opt-in are independent, disabled by default for content. Disabling stops future collection; offer deletion of existing stored content. Store only authorized conversation text with necessary metadata, not raw call audio or private files; history records are never a source of implicit agent memory. Define precise retention, backup deletion lag and provider processing/retention disclosures before release.
+History opt-in and sensitive trace opt-in are independent, disabled by default for content. Disabling stops future collection; offer deletion of existing stored content. Store only authorized conversation text with necessary metadata, not raw call audio or private files; history records are never a source of implicit agent memory. Cloud history and trace metadata/content default to 30-day retention, configurable from 1 to 3650 days. Confirm backup deletion lag and provider processing/retention disclosures before release.
 
 ### Security controls
 
