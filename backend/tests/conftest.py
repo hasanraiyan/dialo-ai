@@ -10,6 +10,8 @@ from pydantic import SecretStr
 from app.core.config import Settings
 from app.main import create_app
 
+pytest_plugins = ["tests.auth_fixtures"]
+
 
 @pytest.fixture(autouse=True)
 def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:

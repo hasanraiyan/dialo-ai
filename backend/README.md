@@ -1,6 +1,6 @@
 # Dialo Cloud backend
 
-Phase 1 establishes a FastAPI modular monolith with PostgreSQL, SQLAlchemy 2.0 async and Alembic. `app/api` owns the operational endpoints, `app/core` owns configuration and HTTP infrastructure, and `app/db` owns the engine, session factory and model metadata. The approved roadmap covers identity, provider adapters, inference, credits, tracing and deployment in later phases. [Implementation plan](PLAN.md) · [Android and provider contract review](docs/contract-review.md)
+Dialo Cloud is a FastAPI modular monolith with PostgreSQL, SQLAlchemy 2.0 async and Alembic. `app/api` owns the HTTP routes, `app/core` owns configuration and HTTP infrastructure, and `app/db` owns the engine and session factory. `app/auth` owns Google identity, RBAC, device sessions and account lifecycle. Authentication can be configured independently of local operational probes. [Implementation plan](PLAN.md) · [Authentication contracts](docs/authentication.md) · [Android and provider contract review](docs/contract-review.md)
 
 ## Windows PowerShell setup
 
@@ -123,7 +123,7 @@ Set `DIALO_DATABASE_URL` to a `postgresql://` or `postgresql+asyncpg://` URL wit
 
 Engine construction is lazy with respect to connections. FastAPI lifespan owns the engine and disposes it on shutdown. Session dependencies release the session and roll back open transactions when the request finishes. Application code controls commit boundaries. Alembic uses its own short-lived engine with `NullPool` and the same TLS and timeout policy.
 
-Run migrations from `backend/` with local settings. The first revision records `0001_baseline` in Alembic's version table and creates zero application tables. The version table can remain empty after downgrade. Future schema changes belong in new revisions reviewed against `Base.metadata`.
+Run migrations from `backend/` with local settings. Revision `0001_baseline` establishes the empty baseline. Revision `0002_identity` creates `users`, `user_sessions`, `refresh_credentials`, and `used_auth_challenges`. Downgrading below `0002_identity` drops those tables and their data. Database migration jobs use database settings independently of API signing credentials. Future schema changes belong in new revisions reviewed against `Base.metadata`.
 
 ```powershell
 & $python -m alembic upgrade head
