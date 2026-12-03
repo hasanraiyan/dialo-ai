@@ -124,7 +124,6 @@ def require_operator(actor: Principal) -> None:
         raise PermissionError("Credit mutation forbidden.")
 
 
-
 async def adjust(
     db: AsyncSession,
     actor: Principal,
