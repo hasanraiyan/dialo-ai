@@ -1,0 +1,51 @@
+import json
+import logging
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from logging.config import dictConfig
+
+request_id_context: ContextVar[str | None] = ContextVar("request_id", default=None)
+_HTTP_EVENTS = {"request_completed", "internal_error"}
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        # Log only application-owned events and metadata. Library messages, arguments and
+        # exception text can contain credentials, URLs, SQL parameters or request content.
+        is_http_event = (
+            record.name == "app.core.middleware"
+            and isinstance(record.msg, str)
+            and record.msg in _HTTP_EVENTS
+        )
+        is_config_event = (
+            record.name == "app.main" and record.msg == "database_tls_configuration_error"
+        )
+        data: dict[str, object] = {
+            "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
+            "severity": record.levelname,
+            "logger": record.name,
+            "event": record.msg if is_http_event or is_config_event else "library_log",
+            "request_id": request_id_context.get(),
+        }
+        if is_http_event:
+            for field in ("method", "route", "status", "duration_ms"):
+                data[field] = record.__dict__.get(field)
+        return json.dumps(data)
+
+
+def configure_logging(level: str) -> None:
+    dictConfig(
+        {
+            "version": 1,
+            "disable_existing_loggers": False,
+            "formatters": {"json": {"()": JsonFormatter}},
+            "handlers": {
+                "stderr": {
+                    "class": "logging.StreamHandler",
+                    "formatter": "json",
+                    "stream": "ext://sys.stderr",
+                }
+            },
+            "root": {"handlers": ["stderr"], "level": level},
+        }
+    )

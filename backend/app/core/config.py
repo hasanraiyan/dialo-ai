@@ -1,0 +1,109 @@
+from os import environ
+from typing import Literal, Self, cast
+
+from pydantic import (
+    Field,
+    FilePath,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
+
+Environment = Literal["local", "test", "production"]
+
+
+def parse_database_url(value: SecretStr) -> URL:
+    try:
+        url = make_url(value.get_secret_value())
+    except (ArgumentError, ValueError):
+        raise ValueError("must be a PostgreSQL URL with user, host and database") from None
+    if (
+        url.drivername not in {"postgresql", "postgresql+asyncpg"}
+        or not (url.username and url.host and url.database)
+        or url.query
+        or (url.port is not None and not 1 <= url.port <= 65535)
+    ):
+        raise ValueError("must be a PostgreSQL URL with user, host, database and no query options")
+    if (
+        url.host.lower().rstrip(".").endswith((".supabase.com", ".supabase.co"))
+        and url.port == 6543
+    ):
+        raise ValueError("use a Supabase direct or session connection on port 5432")
+    return url.set(drivername="postgresql+asyncpg")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="DIALO_",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+    )
+
+    app_name: str = Field(default="Dialo Cloud", min_length=1, max_length=80)
+    app_version: str = Field(default="0.1.0", min_length=1, max_length=32)
+    environment: Environment = "local"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    database_url: SecretStr
+    database_tls: Literal["verify-full", "disable"] = "verify-full"
+    db_tls_ca_file: FilePath | None = None
+    db_connect_timeout: float = Field(default=5, gt=0, le=60)
+    db_command_timeout: float = Field(default=15, ge=0.001, le=300)
+    db_lock_timeout: float = Field(default=5, ge=0.001, le=60)
+    db_pool_size: int = Field(default=3, ge=1, le=50)
+    db_pool_overflow: int = Field(default=0, ge=0, le=50)
+    db_pool_timeout: float = Field(default=3, gt=0, le=60)
+    readiness_timeout: float = Field(default=2, gt=0, le=30)
+    host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option
+    port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        parse_database_url(value)
+        return value
+
+    @field_validator("database_tls")
+    @classmethod
+    def require_verified_production_tls(cls, value: str, info: ValidationInfo) -> str:
+        if info.data and info.data.get("environment") == "production" and value != "verify-full":
+            raise ValueError("production requires verify-full TLS")
+        return value
+
+    @model_validator(mode="after")
+    def validate_ca_policy(self) -> Self:
+        if self.db_tls_ca_file and self.database_tls == "disable":
+            raise ValueError("a database CA file requires verify-full TLS")
+        return self
+
+
+class ConfigurationError(RuntimeError):
+    """Invalid startup configuration safe for CLI output."""
+
+
+def load_settings() -> Settings:
+    environment = next(
+        (value for key, value in environ.items() if key.lower() == "dialo_environment"), "local"
+    )
+    if environment not in {"local", "test", "production"}:
+        raise ConfigurationError("DIALO_ENVIRONMENT must be local, test or production.")
+    try:
+        return Settings(
+            environment=cast(Environment, environment),
+            _env_file=".env" if environment == "local" else None,
+        )
+    except ValidationError as exc:
+        issues = []
+        for error in exc.errors(include_input=False, include_context=False, include_url=False):
+            field = str(error["loc"][0]).upper() if error["loc"] else "DATABASE_TLS"
+            variable = field if field == "PORT" else f"DIALO_{field}"
+            issues.append(f"{variable} ({error['msg']})")
+        raise ConfigurationError("Invalid configuration: " + ", ".join(issues)) from None
+    except (OSError, ValueError):
+        raise ConfigurationError("Unable to read local .env configuration.") from None

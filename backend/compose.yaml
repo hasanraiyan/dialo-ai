@@ -1,0 +1,60 @@
+name: dialo-cloud-foundation
+
+services:
+  postgres:
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    environment:
+      POSTGRES_USER: dialo_dev
+      POSTGRES_DB: dialo_dev
+      POSTGRES_PASSWORD: ${DIALO_DEV_DB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dialo_dev", "-d", "dialo_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  postgres-test:
+    profiles: [test]
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    environment:
+      POSTGRES_USER: dialo_test
+      POSTGRES_DB: dialo_test
+      POSTGRES_PASSWORD: ${DIALO_TEST_DB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:55433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dialo_test", "-d", "dialo_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    profiles: [app]
+    build: .
+    environment:
+      DIALO_ENVIRONMENT: local
+      DIALO_DATABASE_URL: postgresql+asyncpg://dialo_dev:${DIALO_DEV_DB_PASSWORD:-}@postgres:5432/dialo_dev
+      DIALO_DATABASE_TLS: disable
+    ports:
+      - "127.0.0.1:58080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 25s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/readyz', timeout=3).close()"]
+      interval: 2s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  pgdata:
