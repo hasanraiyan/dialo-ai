@@ -139,9 +139,9 @@ export function DashboardShell({
           </div>
           <SidebarNav navItems={navItems} pathname={pathname} />
         </div>
-        <p className="mt-5 border-t border-sidebar-border px-2 pt-4 text-xs text-muted-foreground">
-          {isUserDashboard ? "Preview changes reset on reload." : "Development mock shell. Not a production authorization boundary."}
-        </p>
+        {roleBadge.endsWith("(Mock)") && <p className="mt-5 border-t border-sidebar-border px-2 pt-4 text-xs text-muted-foreground">
+          Preview changes reset on reload.
+        </p>}
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">

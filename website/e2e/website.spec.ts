@@ -125,7 +125,7 @@ test("Android and web share identity and credits, and admin tracing requires con
     await expect(adminPage.getByText("Authorized fixture text")).toHaveCount(0);
     await expect(adminPage.getByRole("status").filter({ hasText: "Diagnostic content is unavailable" })).toBeVisible();
     await adminPage.goto("/admin/audit");
-    await expect(adminPage.getByText("Inspect fixture timing")).toBeVisible();
+    await expect(adminPage.getByRole("row").filter({ hasText: native.profile.id }).getByText("Inspect fixture timing")).toBeVisible();
   } finally {
     await adminContext.close();
   }
@@ -182,7 +182,7 @@ test("account history, audited credit adjustment, revocation and fresh-proof del
     await confirm(adminPage);
     await expect(adminPage.getByText("Change recorded.")).toBeVisible();
     await adminPage.goto("/admin/audit");
-    await expect(adminPage.getByText("Grant from isolated browser test")).toBeVisible();
+    await expect(adminPage.getByRole("row").filter({ hasText: native.profile.id }).getByText("Grant from isolated browser test")).toBeVisible();
     const wallet = await request.get(v1 + "/wallet", { headers: native.headers });
     expect(await wallet.json()).toMatchObject({ available_microcredits: "16000000" });
   } finally {

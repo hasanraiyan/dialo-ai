@@ -1,5 +1,5 @@
 import { LoadingState } from "@/components/patterns/state-view";
 
 export default function DashboardLoading() {
-  return <LoadingState label="Loading preview page" rows={4} />;
+  return <LoadingState label="Loading dashboard" rows={4} />;
 }
