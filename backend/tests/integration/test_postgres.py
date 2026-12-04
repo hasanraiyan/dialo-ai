@@ -37,7 +37,7 @@ async def test_baseline_migration_is_repeatable_and_reversible(
         async with database.sessions() as session:
             assert (
                 await session.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0008_admin_control_plane"
+                == "0009_dynamic_providers"
             )
             assert await session.scalar(text("SELECT to_regclass('users')::text")) == "users"
         alembic(integration_settings, "check")
@@ -89,3 +89,77 @@ async def test_postgres_uuid_round_trip_and_statement_timeout(
 def test_test_database_guard_rejects_nonisolated_targets(url: str) -> None:
     with pytest.raises(ValueError, match="Integration tests require"):
         isolated_url(url)
+
+
+@pytest.mark.asyncio
+async def test_dynamic_provider_upgrade_preserves_old_catalogue(
+    integration_settings: Settings,
+) -> None:
+    alembic(integration_settings, "downgrade", "0008_admin_control_plane")
+    database = Database(integration_settings)
+    price = new_uuid7()
+    try:
+        async with database.sessions.begin() as session:
+            await session.execute(
+                text("""
+                INSERT INTO providers (id, adapter, display_name, secret_ref, enabled)
+                VALUES ('legacy-migration', 'openai', 'Legacy', 'obsolete-reference', true)
+            """)
+            )
+            await session.execute(
+                text("""
+                INSERT INTO models
+                    (id, provider_id, upstream_id, display_name, capabilities, limits, enabled)
+                VALUES ('legacy-model', 'legacy-migration', 'legacy-model', 'Legacy model',
+                    '["chat"]'::json,
+                    '{"max_input_tokens": 1024, "max_output_tokens": 64}'::json, true)
+            """)
+            )
+            await session.execute(
+                text("""
+                    INSERT INTO model_pricing (id, model_id, version, rates)
+                    VALUES (:price, 'legacy-model', 1, '{}'::json)
+                """),
+                {"price": price},
+            )
+
+        alembic(integration_settings, "upgrade", "head")
+        async with database.sessions() as session:
+            provider = await session.execute(
+                text("""
+                SELECT id, enabled, base_url FROM providers WHERE id = 'legacy-migration'
+            """)
+            )
+            assert tuple(provider.one()) == ("legacy-migration", False, None)
+            model = await session.execute(
+                text("""
+                SELECT provider_id, published, capabilities::jsonb ? 'chat_streaming'
+                FROM models WHERE id = 'legacy-model'
+            """)
+            )
+            assert tuple(model.one()) == ("legacy-migration", True, True)
+            assert (
+                await session.scalar(
+                    text("SELECT id FROM model_pricing WHERE model_id = 'legacy-model'")
+                )
+                == price
+            )
+            assert await session.scalar(text("SELECT count(*) FROM provider_credentials")) == 0
+
+        alembic(integration_settings, "downgrade", "0008_admin_control_plane")
+        async with database.sessions() as session:
+            result = await session.execute(
+                text("""
+                SELECT enabled, secret_ref FROM providers WHERE id = 'legacy-migration'
+            """)
+            )
+            assert tuple(result.one()) == (False, "unconfigured")
+            assert (
+                await session.scalar(
+                    text("SELECT id FROM model_pricing WHERE model_id = 'legacy-model'")
+                )
+                == price
+            )
+    finally:
+        await database.close()
+        alembic(integration_settings, "upgrade", "head")

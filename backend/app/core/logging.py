@@ -20,6 +20,10 @@ class JsonFormatter(logging.Formatter):
         is_config_event = (
             record.name == "app.main" and record.msg == "database_tls_configuration_error"
         )
+        is_secret_event = (
+            record.name == "app.catalogue.secrets"
+            and record.msg == "provider_secret_cleanup_pending"
+        )
         is_chat_event = record.name == "app.chat.service" and record.msg in (
             "chat_reserved",
             "chat_accounting_pending",
@@ -37,7 +41,14 @@ class JsonFormatter(logging.Formatter):
             "severity": record.levelname,
             "logger": record.name,
             "event": record.msg
-            if is_http_event or is_config_event or is_chat_event or is_live_event or is_image_event
+            if (
+                is_http_event
+                or is_config_event
+                or is_secret_event
+                or is_chat_event
+                or is_live_event
+                or is_image_event
+            )
             else "library_log",
             "request_id": request_id_context.get(),
         }

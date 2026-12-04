@@ -5,10 +5,10 @@ from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from starlette.types import Message, Scope
 
@@ -16,6 +16,7 @@ from app.auth.models import DeviceSession
 from app.auth.settings import AuthSettings
 from app.auth.types import Client
 from app.catalogue.schemas import Capability, UsageUnit
+from app.catalogue.secrets import MemorySecrets
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
 from app.credits.config import CreditSettings
@@ -130,7 +131,6 @@ async def replicas(
     settings = live_schema.model_copy(
         update={
             "auth": auth_settings,
-            "gemini_api_key": SecretStr("live-mock-key"),
             "credits": CreditSettings(
                 starter_microcredits=100_000,
                 global_cap_usd=Decimal(5),
@@ -138,7 +138,10 @@ async def replicas(
             ),
         }
     )
-    first, second = [create_app(settings, live_connector=factory) for _ in range(2)]
+    secrets = MemorySecrets()
+    first, second = [
+        create_app(settings, live_connector=factory, secret_store=secrets) for _ in range(2)
+    ]
     async with first.router.lifespan_context(first), second.router.lifespan_context(second):
         credits = first.state.credits
         await seed_model(credits)
@@ -174,6 +177,15 @@ async def test_audio_tools_interruption_usage_and_clean_close(
 ) -> None:
     first, _, factory, credits = replicas
     user, _, token = await seed_device(credits, auth_settings)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=first), base_url="http://test"
+    ) as client:
+        listed = await client.get("/v1/models", headers={"Authorization": f"Bearer {token}"})
+        assert listed.status_code == 200
+        assert any(
+            item["id"] == MODEL and "live" in item["dialo_capabilities"]
+            for item in listed.json()["data"]
+        )
     async with connect(first, token) as peer:
         inference, upstream = await start_session(peer, factory)
         await peer.write(PCM)

@@ -12,7 +12,6 @@ from app.images.protocol import MAX_OUTPUT_BASE64, ImageRequest
 BILLING_UNITS = frozenset(
     {UsageUnit.INPUT_TOKEN, UsageUnit.IMAGE_INPUT_TOKEN, UsageUnit.IMAGE_OUTPUT_TOKEN}
 )
-OPENAI_IMAGE_MODELS = frozenset({"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"})
 
 
 @dataclass(frozen=True, repr=False)
@@ -79,7 +78,7 @@ class OpenAIImages:
         self.base_url = base_url
 
     def supports(self, model: str, *, edit: bool) -> bool:
-        return model in OPENAI_IMAGE_MODELS
+        return bool(model)
 
     async def run(self, model: str, key: SecretStr, request: ImageRequest) -> ImageResult:
         image = request.source
@@ -119,7 +118,7 @@ class OpenAIImages:
                 )
             response = await self.client.send(call, stream=True, follow_redirects=False)
             try:
-                record_provider_request_id(response)
+                record_provider_request_id(response, key)
                 check_status(response.status_code)
                 raw = bytearray()
                 async for block in response.aiter_bytes():
@@ -133,7 +132,12 @@ class OpenAIImages:
                 data = parsed.get("data")
                 first = data[0] if isinstance(data, list) and len(data) == 1 else None
                 inline = first.get("b64_json") if isinstance(first, dict) else None
-                return ImageResult(inline if isinstance(inline, str) else None, usage, complete)
+                picture = (
+                    inline
+                    if isinstance(inline, str) and key.get_secret_value() not in inline
+                    else None
+                )
+                return ImageResult(picture, usage, complete)
             finally:
                 await response.aclose()
         except httpx.TimeoutException:

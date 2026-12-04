@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.auth.models import User
 from app.auth.service import Principal, lock_active_principal
 from app.auth.types import Role
-from app.catalogue.models import PricingVersion
+from app.catalogue.models import PricingVersion, ProviderCredential
 from app.catalogue.schemas import Capability, PricingInput, UsageUnit
-from app.catalogue.service import Catalogue, ModelUnavailable
+from app.catalogue.service import Catalogue, ModelUnavailable, RoutingSnapshot, SelectedCredential
 from app.control.audit import audit
 from app.control.policy import Policy, Settings, current_policy
 from app.credits.config import MAX_UNITS, SUBUNITS, CreditSettings
@@ -110,6 +110,8 @@ class Credits:
         item: Reservation,
         now: datetime,
         required: frozenset[Capability] = frozenset(),
+        *,
+        preview: bool = False,
     ) -> datetime:
         capability = Capability(item.capability)
         config = self.config
@@ -125,7 +127,9 @@ class Credits:
                     item.created_at + timedelta(seconds=policy.settings.live_session_seconds),
                 )
         try:
-            model, _, _ = await self.catalogue.lookup(db, item.model_id, capability)
+            model, _, _ = await self.catalogue.lookup(
+                db, item.model_id, capability, preview=preview
+            )
         except ModelUnavailable:
             raise CreditError("model_not_found") from None
         if not required.issubset(model.capabilities):
@@ -166,6 +170,9 @@ class Credits:
         duration_seconds: int,
         required_capabilities: frozenset[Capability] = frozenset(),
         idempotency_digest: str | None = None,
+        route: RoutingSnapshot | None = None,
+        credential: SelectedCredential | None = None,
+        preview: bool = False,
     ) -> Reservation:
         if not 1 <= duration_seconds <= 3600 or not maximum or not any(maximum.values()):
             raise CreditError("invalid_reservation")
@@ -183,7 +190,23 @@ class Credits:
                 )
             ):
                 raise CreditError("duplicate_request")
-            model, provider, price = await self.catalogue.lookup(db, model_id, capability)
+            model, provider, price = await self.catalogue.lookup(
+                db, model_id, capability, preview=preview
+            )
+            if route is not None and route != RoutingSnapshot.capture(model, provider, price):
+                raise ModelUnavailable()
+            key_limit = None
+            if credential is not None:
+                row = await db.get(ProviderCredential, credential.id, with_for_update=True)
+                if (
+                    row is None
+                    or row.provider_id != provider.id
+                    or not row.enabled
+                    or row.secret_ref != credential.reference
+                    or (row.cooldown_until is not None and row.cooldown_until > now)
+                ):
+                    raise ModelUnavailable()
+                key_limit = row.requests_per_minute
             if not required_capabilities.issubset(model.capabilities):
                 raise CreditError(
                     "unsupported_image_operation"
@@ -211,11 +234,10 @@ class Credits:
                 if capability is Capability.LIVE:
                     duration_seconds = min(duration_seconds, policy.settings.live_session_seconds)
                 config = policy.settings.credit_settings(self.config)
-            await count_request(
-                db,
-                now,
-                self._quotas(config, user_id, model.id, capability),
-            )
+            quotas = self._quotas(config, user_id, model.id, capability)
+            if credential is not None and key_limit is not None:
+                quotas[f"credential:{credential.id}"] = key_limit
+            await count_request(db, now, quotas)
             credits, cost = price_usage(price, maximum)
             allocations = await self._hold(db, wallet, provider.id, credits, cost, config)
             deadline = now + timedelta(seconds=duration_seconds)
@@ -293,6 +315,8 @@ class Credits:
         user_id: UUID,
         request_id: UUID,
         required: frozenset[Capability] = frozenset(),
+        *,
+        preview: bool = False,
     ) -> datetime:
         """Commit this transition before sending upstream. Enforce the returned stop deadline."""
         async with self.sessions.begin() as db:
@@ -300,7 +324,9 @@ class Credits:
             _, item = await self._owned(db, user_id, request_id)
             if item.state != "held" or item.deadline <= await clock(db):
                 raise CreditError("reservation_not_startable")
-            deadline = await self._check_dispatch(db, item, await clock(db), required)
+            deadline = await self._check_dispatch(
+                db, item, await clock(db), required, preview=preview
+            )
             item.state = "started"
             return deadline
 
@@ -309,12 +335,14 @@ class Credits:
         user_id: UUID,
         request_id: UUID,
         required: frozenset[Capability],
+        *,
+        preview: bool = False,
     ) -> None:
         async with self.sessions.begin() as db:
             await self._check_active(db, user_id)
             _, item = await self._owned(db, user_id, request_id)
             if item.state == "started":
-                await self._check_dispatch(db, item, await clock(db), required)
+                await self._check_dispatch(db, item, await clock(db), required, preview=preview)
 
     async def extend_live(
         self, user_id: UUID, request_id: UUID, maximum: dict[UsageUnit, int]

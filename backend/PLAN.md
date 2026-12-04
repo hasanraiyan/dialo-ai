@@ -82,7 +82,7 @@ Primary providers: Google Gemini and OpenAI. Architecture must also support Supe
 
 - Dynamic database-backed provider/model catalogue. Admin creates, edits, enables/disables models, capabilities and prices; model selection is manual.
 - Catalogue includes stable Dialo model ID, upstream model ID, provider, display name, capabilities, request limits, availability, applicable pricing and billing units. Separate public metadata from privileged provider configuration.
-- Store provider credentials in Google Cloud Secret Manager; database holds authorized references, not secret values. Admin reference selection must be constrained to approved resources and provider endpoints; avoid arbitrary server-side URL access and credential exfiltration. Local development uses uncommitted environment configuration.
+- Store provider credentials in Google Cloud Secret Manager; database holds authorized references, not secret values. The Super Admin onboards keys into application-managed secret resources. The transport validates provider endpoint addresses and connects with the configured TLS hostname. Local development uses isolated in-memory secrets.
 - Dedicated adapters normalize supported requests, streaming events, usage, errors and cancellation. Do not pretend providers have identical features. Validate requested capability before upstream call. Unsupported parameters produce explicit errors.
 - No automatic or silent provider/model fallback. User chooses retry or another model. Retries are bounded and must not duplicate billable operations.
 - Access restricted to authenticated first-party Android and website clients (website management only in beta); no user-generated third-party Dialo API keys. A public mobile client cannot be proven first-party merely from a header; enforce valid sessions, authorization, quotas and abuse controls.
@@ -263,7 +263,7 @@ Overview, available/reserved credits, model catalogue with pricing/capabilities,
 |---|---|
 | Overview | Aggregate users, usage, provider cost, errors, health and credit trends |
 | Users | Search/status, suspend/reactivate, permitted account actions; role changes Super Admin |
-| Providers | Configure adapter and approved Secret Manager reference; enable/disable |
+| Providers | Configure provider instances, endpoints and managed keys, then enable or disable |
 | Models | Create/edit/enable/disable model, capabilities and limits |
 | Pricing | Manage versioned model/unit prices and markup |
 | Credits | Grant/deduct with mandatory reason, inspect ledger and reconciliation |

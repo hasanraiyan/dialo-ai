@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from anyio import CancelScope
-from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -18,6 +17,7 @@ from app.auth.types import Client, InvalidCredential
 from app.catalogue.adapters import Adapter, ProviderError, provider_request_id_context
 from app.catalogue.chat_types import ChatEvent, ChatRequest, Finish, ToolDelta
 from app.catalogue.schemas import Capability, UsageUnit
+from app.catalogue.service import RoutingSnapshot, SelectedCredential
 from app.chat.schemas import Completion
 from app.core.identifiers import new_uuid7
 from app.credits.service import Credits
@@ -121,7 +121,7 @@ class Flight:
         public_model: str,
         upstream_model: str,
         adapter: Adapter,
-        key: SecretStr,
+        credential: SelectedCredential,
         request: ChatRequest,
         check: Callable[[], Awaitable[None]],
         stream: bool,
@@ -132,6 +132,7 @@ class Flight:
         trace_sample_rate: float,
         trace_sessions: async_sessionmaker[AsyncSession],
         required: frozenset[Capability],
+        preview: bool = False,
     ) -> None:
         self.credits = credits
         self.user_id = user_id
@@ -140,7 +141,7 @@ class Flight:
         self.model = public_model
         self.upstream_model = upstream_model
         self.adapter = adapter
-        self.key = key
+        self.credential = credential
         self.request = request
         self.check = check
         self.streaming = stream
@@ -151,6 +152,7 @@ class Flight:
         self.trace_sample_rate = trace_sample_rate
         self.trace_sessions = trace_sessions
         self.required = required
+        self.preview = preview
         self.started_at = datetime.now(UTC)
         self.error_code: str | None = None
         self.result = TurnResult({tool.name for tool in request.tools})
@@ -165,7 +167,9 @@ class Flight:
             await asyncio.sleep(SESSION_CHECK_SECONDS)
             try:
                 await self.check()
-                await self.credits.check_running(self.user_id, self.id, self.required)
+                await self.credits.check_running(
+                    self.user_id, self.id, self.required, preview=self.preview
+                )
             except CreditError as error:
                 self.stop(str(error))
                 return
@@ -188,14 +192,16 @@ class Flight:
         provider_context = provider_request_id_context.set(None)
         try:
             await self.check()
-            deadline = await self.credits.start(self.user_id, self.id, self.required)
+            deadline = await self.credits.start(
+                self.user_id, self.id, self.required, preview=self.preview
+            )
             started = True
             watcher = asyncio.create_task(self._watch())
             remaining = (deadline - datetime.now(UTC)).total_seconds()
             async with asyncio.timeout(max(0, remaining)):
                 if self.streaming:
                     async with aclosing(
-                        self.adapter.stream(self.upstream_model, self.key, self.request)
+                        self.adapter.stream(self.upstream_model, self.credential.key, self.request)
                     ) as events:
                         async for event in events:
                             self.result.accept(event)
@@ -203,7 +209,9 @@ class Flight:
                                 await self._queue.put(event)
                 else:
                     self.result.accept(
-                        await self.adapter.complete(self.upstream_model, self.key, self.request)
+                        await self.adapter.complete(
+                            self.upstream_model, self.credential.key, self.request
+                        )
                     )
                 self.result.validate()
                 success = True
@@ -212,6 +220,7 @@ class Flight:
             raise ProviderError("upstream_timeout") from None
         except ProviderError as error:
             self.error_code = error.code
+            await self.credential.report_failure(self.credits.sessions, error.code)
             raise
         except (SQLAlchemyError, OSError):
             self.error_code = "authorization_unavailable"
@@ -325,11 +334,16 @@ async def prepare(
     trace_retention_days: int,
     trace_sample_rate: float,
     trace_sessions: async_sessionmaker[AsyncSession],
+    *,
+    preview: bool = False,
+    inference_id: UUID | None = None,
 ) -> Flight:
-    if principal.session.client != Client.ANDROID:
+    if principal.session.client != Client.ANDROID and not preview:
         raise CreditError("chat_entitlement_required")
     async with credits.sessions() as db:
-        model, provider, _ = await credits.catalogue.lookup(db, payload.model, Capability.CHAT)
+        model, provider, price = await credits.catalogue.lookup(
+            db, payload.model, Capability.CHAT, preview=preview
+        )
         limit = min(model.limits.get("max_output_tokens") or 16384, 16384)
         max_output = payload.max_completion_tokens or payload.max_tokens or min(limit, 1024)
         if max_output > limit:
@@ -338,11 +352,13 @@ async def prepare(
             normalized, input_units, images = payload.normalize(max_output)
         except (ValueError, RecursionError):
             raise CreditError("invalid_chat_payload") from None
-        capabilities = set()
+        capabilities = {Capability.CHAT_STREAMING} if payload.stream else set()
         if payload.tools or any(
             message.calls or message.result_id for message in normalized.messages
         ):
             capabilities.add(Capability.CHAT_TOOLS)
+        if payload.response_format is not None:
+            capabilities.add(Capability.CHAT_STRUCTURED_OUTPUT)
         if images:
             capabilities.add(Capability.CHAT_IMAGE_INPUT)
             ceiling = model.limits.get("image_input_token_ceiling")
@@ -351,12 +367,13 @@ async def prepare(
             input_units += images * ceiling
         if not capabilities.issubset(model.capabilities):
             raise CreditError("unsupported_chat_feature")
-        key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
-        adapter = credits.catalogue.adapters[provider.adapter]
-        provider_name = provider.adapter
+        credential = await credits.catalogue.credential(db, provider)
+        adapter = credits.catalogue.adapter(provider)
+        route = RoutingSnapshot.capture(model, provider, price)
+        provider_name = provider.id
         upstream_model = model.upstream_id
         max_seconds = min(duration, model.limits.get("max_session_seconds") or duration)
-    request_id = new_uuid7()
+    request_id = inference_id or new_uuid7()
     await credits.reserve(
         user_id=principal.user.id,
         request_id=request_id,
@@ -365,6 +382,9 @@ async def prepare(
         duration_seconds=max_seconds,
         maximum={UsageUnit.INPUT_TOKEN: input_units, UsageUnit.OUTPUT_TOKEN: max_output},
         required_capabilities=frozenset(capabilities),
+        route=route,
+        credential=credential,
+        preview=preview,
     )
     _LOG.info("chat_reserved", extra={"inference_id": str(request_id)})
     return Flight(
@@ -374,7 +394,7 @@ async def prepare(
         payload.model,
         upstream_model,
         adapter,
-        key,
+        credential,
         normalized,
         check,
         payload.stream,
@@ -385,4 +405,5 @@ async def prepare(
         trace_sample_rate,
         trace_sessions,
         frozenset(capabilities),
+        preview,
     )

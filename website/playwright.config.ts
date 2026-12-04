@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
@@ -14,7 +15,8 @@ export default defineConfig({
   webServer: [
     { command: "node e2e/https-next.mjs", url: "https://127.0.0.1:3443/", ignoreHTTPSErrors: true },
     {
-      command: "cd ../backend && ${DIALO_E2E_PYTHON:-python} -m tests.website_server",
+      command: `"${process.env.DIALO_E2E_PYTHON ?? "python"}" -m tests.website_server`,
+      cwd: resolve("../backend"),
       url: "https://127.0.0.1:3444/readyz", ignoreHTTPSErrors: true,
     },
   ],

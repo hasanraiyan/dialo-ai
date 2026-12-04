@@ -1,21 +1,21 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import UUID
 
 from anyio import to_thread
-from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth.service import Principal
 from app.auth.types import Client
 from app.catalogue.adapters import ProviderError, provider_request_id_context
 from app.catalogue.schemas import Capability, PricingInput, UsageUnit
+from app.catalogue.service import RoutingSnapshot, SelectedCredential
 from app.core.identifiers import new_uuid7
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
-from app.images.adapter import BILLING_UNITS, ImageAdapter, ImageResult
+from app.images.adapter import BILLING_UNITS, ImageAdapter, ImageResult, OpenAIImages
 from app.images.protocol import ImageRequest, validate_result
 
 _LOG = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ class ImageFlight:
         request_id: UUID,
         model: str,
         adapter: ImageAdapter,
-        key: SecretStr,
+        credential: SelectedCredential,
         request: ImageRequest,
         provider: str,
     ) -> None:
@@ -39,7 +39,7 @@ class ImageFlight:
         self.backend_span_id = new_uuid7()
         self.model = model
         self.adapter = adapter
-        self.key = key
+        self.credential = credential
         self.request = request
         self.provider = provider
         self.started_at = datetime.now(UTC)
@@ -60,7 +60,7 @@ class ImageFlight:
             deadline = await self.credits.start(self.user, self.id, self.required)
             self.started = True
             async with asyncio.timeout(max(0, (deadline - datetime.now(UTC)).total_seconds())):
-                self.result = await self.adapter.run(self.model, self.key, self.request)
+                self.result = await self.adapter.run(self.model, self.credential.key, self.request)
                 if self.result.image is None:
                     raise ProviderError("invalid_response")
                 try:
@@ -70,6 +70,9 @@ class ImageFlight:
                 except (ValueError, CreditError):
                     raise ProviderError("invalid_response") from None
                 return self.result.image
+        except ProviderError as error:
+            await self.credential.report_failure(self.credits.sessions, error.code)
+            raise
         except TimeoutError:
             raise ProviderError("upstream_timeout") from None
         finally:
@@ -99,7 +102,7 @@ class ImageFlight:
 
 async def prepare(
     credits: Credits,
-    adapters: Mapping[str, ImageAdapter],
+    override: ImageAdapter | None,
     principal: Principal,
     request: ImageRequest,
     duration: int,
@@ -113,8 +116,10 @@ async def prepare(
         model, provider, price = await credits.catalogue.lookup(
             db, request.options.model, Capability.IMAGE
         )
-        adapter = adapters.get(provider.adapter)
-        if adapter is None or not adapter.supports(model.upstream_id, edit=edit):
+        if provider.base_url is None:
+            raise CreditError("unsupported_image_model")
+        adapter = override or OpenAIImages(credits.catalogue.http, provider.base_url)
+        if not adapter.supports(model.upstream_id, edit=edit):
             raise CreditError("unsupported_image_model")
         if not required.issubset(model.capabilities):
             raise CreditError("unsupported_image_operation")
@@ -124,9 +129,10 @@ async def prepare(
         rates = PricingInput.model_validate({"rates": price.rates}).rates
         if output is None or (edit and image_input is None) or not BILLING_UNITS <= rates.keys():
             raise CreditError("unsupported_image_model")
-        key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
+        credential = await credits.catalogue.credential(db, provider)
+        route = RoutingSnapshot.capture(model, provider, price)
         model_name = model.upstream_id
-        provider_name = provider.adapter
+        provider_name = provider.id
         seconds = min(duration, model.limits.get("max_session_seconds") or duration)
     request_id = new_uuid7()
     await credits.reserve(
@@ -137,6 +143,8 @@ async def prepare(
         required_capabilities=required,
         duration_seconds=seconds,
         idempotency_digest=idempotency_digest,
+        credential=credential,
+        route=route,
         maximum={
             UsageUnit.INPUT_TOKEN: text,
             UsageUnit.IMAGE_INPUT_TOKEN: ((image_input or 0) * (2 if request.mask else 1))
@@ -147,5 +155,12 @@ async def prepare(
     )
     _LOG.info("image_reserved", extra={"inference_id": str(request_id)})
     return ImageFlight(
-        credits, principal.user.id, request_id, model_name, adapter, key, request, provider_name
+        credits,
+        principal.user.id,
+        request_id,
+        model_name,
+        adapter,
+        credential,
+        request,
+        provider_name,
     )

@@ -15,10 +15,9 @@ from app.catalogue.chat_types import ChatRequest as ChatRequest
 from app.catalogue.chat_types import Finish
 from app.catalogue.chat_types import Message as Message
 from app.catalogue.chat_wire import declaration, gemini_body, gemini_call, openai_delta, openai_turn
-from app.catalogue.schemas import Capability, UsageUnit
-from app.catalogue.secrets import ProviderSettings
+from app.catalogue.schemas import GEMINI_MODEL_PATTERN, UPSTREAM_PATTERN, Capability, UsageUnit
 
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
+_MODEL = re.compile(UPSTREAM_PATTERN)
 provider_request_id_context: ContextVar[str | None] = ContextVar(
     "provider_request_id", default=None
 )
@@ -64,9 +63,13 @@ def check_status(status: int) -> None:
     raise ProviderError(code)
 
 
-def record_provider_request_id(response: httpx.Response) -> None:
+def record_provider_request_id(response: httpx.Response, credential: SecretStr) -> None:
     value = response.headers.get("x-request-id") or response.headers.get("x-goog-request-id")
-    if value and re.fullmatch(r"[A-Za-z0-9._-]{1,160}", value):
+    if (
+        value
+        and credential.get_secret_value() not in value
+        and re.fullmatch(r"[A-Za-z0-9._-]{1,160}", value)
+    ):
         provider_request_id_context.set(value)
 
 
@@ -75,8 +78,12 @@ async def sse_data(response: httpx.Response) -> AsyncIterator[str]:
         raise ProviderError("invalid_response")
     data: list[str] = []
     event_size = 0
+    total = 0
     buffered = b""
     async for block in response.aiter_bytes():
+        total += len(block)
+        if total > 16 * 1024 * 1024:
+            raise ProviderError("response_too_large")
         buffered += block
         while b"\n" in buffered:
             line, buffered = buffered.split(b"\n", 1)
@@ -100,18 +107,54 @@ async def sse_data(response: httpx.Response) -> AsyncIterator[str]:
         raise ProviderError("stream_incomplete")
 
 
+def check_reflected_key(event: ChatEvent, key: str) -> None:
+    if key in event.text or any(
+        key in value
+        for call in event.tools
+        for value in (call.id, call.name, call.arguments)
+        if value
+    ):
+        raise ProviderError("invalid_response")
+
+
+class StreamText:
+    """Hold a partial key at chunk boundaries until it can be checked."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.pending = ""
+
+    def accept(self, event: ChatEvent) -> ChatEvent:
+        combined = self.pending + event.text
+        self.pending = ""
+        if self.key in combined:
+            raise ProviderError("invalid_response")
+        if event.finish is None:
+            start = max(0, len(combined) - len(self.key) + 1)
+            while start < len(combined):
+                if self.key.startswith(combined[start:]):
+                    self.pending = combined[start:]
+                    combined = combined[:start]
+                    break
+                start += 1
+        return replace(event, text=combined)
+
+
 class HTTPChatAdapter(ABC):
     capabilities = frozenset(
         {
             Capability.CHAT,
+            Capability.CHAT_STREAMING,
+            Capability.CHAT_STRUCTURED_OUTPUT,
             Capability.CHAT_TOOLS,
             Capability.CHAT_IMAGE_INPUT,
         }
     )
     requires_done_marker = False
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, base_url: str) -> None:
         self.client = client
+        self.base_url = base_url
 
     @abstractmethod
     def build(
@@ -135,7 +178,12 @@ class HTTPChatAdapter(ABC):
     def request(
         self, model: str, key: SecretStr, request: ChatRequest, *, stream: bool
     ) -> httpx.Request:
-        if not _MODEL.fullmatch(model) or request.max_output_tokens < 1 or not request.messages:
+        if (
+            len(model) > 160
+            or not _MODEL.fullmatch(model)
+            or request.max_output_tokens < 1
+            or not request.messages
+        ):
             raise ProviderError("invalid_request")
         try:
             return self.build(model, key, request, stream=stream)
@@ -147,7 +195,7 @@ class HTTPChatAdapter(ABC):
             response = await self.client.send(
                 self.request(model, key, request, stream=False), stream=True, follow_redirects=False
             )
-            record_provider_request_id(response)
+            record_provider_request_id(response, key)
             try:
                 check_status(response.status_code)
                 raw = bytearray()
@@ -155,7 +203,9 @@ class HTTPChatAdapter(ABC):
                     if len(raw) + len(block) > 4 * 1024 * 1024:
                         raise ProviderError("response_too_large")
                     raw.extend(block)
-                return self.parse(raw.decode("utf-8"), stream=False)
+                event = self.parse(raw.decode("utf-8"), stream=False)
+                check_reflected_key(event, key.get_secret_value())
+                return event
             except UnicodeError:
                 raise ProviderError("invalid_response") from None
             finally:
@@ -169,13 +219,14 @@ class HTTPChatAdapter(ABC):
         self, model: str, key: SecretStr, request: ChatRequest
     ) -> AsyncGenerator[ChatEvent, None]:
         finished = False
+        text = StreamText(key.get_secret_value())
         try:
             response = await self.client.send(
                 self.request(model, key, request, stream=True),
                 stream=True,
                 follow_redirects=False,
             )
-            record_provider_request_id(response)
+            record_provider_request_id(response, key)
             try:
                 check_status(response.status_code)
                 async for data in sse_data(response):
@@ -184,6 +235,8 @@ class HTTPChatAdapter(ABC):
                             return
                         break
                     event = self.parse(data, stream=True)
+                    check_reflected_key(event, key.get_secret_value())
+                    event = text.accept(event)
                     finished |= event.finish is not None
                     if event.text or event.finish or event.usage or event.tools:
                         yield event
@@ -200,10 +253,7 @@ class HTTPChatAdapter(ABC):
 class OpenAIAdapter(HTTPChatAdapter):
     capabilities = HTTPChatAdapter.capabilities | {Capability.IMAGE, Capability.IMAGE_EDIT}
     requires_done_marker = True
-
-    def __init__(self, client: httpx.AsyncClient, settings: ProviderSettings) -> None:
-        super().__init__(client)
-        self.base_url = settings.openai_base_url
+    output_limit_field = "max_completion_tokens"
 
     def build(
         self, model: str, key: SecretStr, request: ChatRequest, *, stream: bool
@@ -214,9 +264,11 @@ class OpenAIAdapter(HTTPChatAdapter):
         body = {
             "model": model,
             "messages": messages,
-            "max_completion_tokens": request.max_output_tokens,
+            self.output_limit_field: request.max_output_tokens,
             "stream": stream,
         }
+        if request.response_format is not None:
+            body["response_format"] = request.response_format
         if request.tools:
             body["tools"] = [
                 {"type": "function", "function": declaration(tool, gemini=False)}
@@ -260,16 +312,22 @@ class OpenAIAdapter(HTTPChatAdapter):
         return ChatEvent(text or "", reason, metrics, tools)
 
 
-class GeminiAdapter(HTTPChatAdapter):
-    capabilities = HTTPChatAdapter.capabilities | {Capability.LIVE}
+class OpenAICompatibleAdapter(OpenAIAdapter):
+    output_limit_field = "max_tokens"
 
-    def __init__(self, client: httpx.AsyncClient, settings: ProviderSettings) -> None:
-        super().__init__(client)
-        self.base_url = settings.gemini_base_url
+
+class GeminiAdapter(HTTPChatAdapter):
+    capabilities = HTTPChatAdapter.capabilities | {
+        Capability.LIVE,
+        Capability.LIVE_AUDIO_INPUT,
+        Capability.LIVE_AUDIO_OUTPUT,
+    }
 
     def build(
         self, model: str, key: SecretStr, request: ChatRequest, *, stream: bool
     ) -> httpx.Request:
+        if not re.fullmatch(GEMINI_MODEL_PATTERN, model):
+            raise ValueError("Gemini model IDs contain one segment.")
         body = gemini_body(request)
         method = "streamGenerateContent" if stream else "generateContent"
         return self.client.build_request(

@@ -25,8 +25,8 @@ from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credentia
 from app.auth.service import AuthService, IdentityVerifier
 from app.auth.tokens import Tokens
 from app.auth.types import IdentityUnavailable, InvalidCredential
-from app.catalogue.adapters import GeminiAdapter, OpenAIAdapter
-from app.catalogue.secrets import Credentials
+from app.catalogue.endpoints import ProviderTransport
+from app.catalogue.secrets import GoogleSecrets, MemorySecrets, SecretStore
 from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.control.policy import Settings as ControlSettings
 from app.core.config import ConfigurationError, Settings, load_settings
@@ -36,7 +36,7 @@ from app.credits.recovery import recovery
 from app.credits.service import Credits
 from app.credits.wallet import CreditAccountHooks
 from app.db.session import Database
-from app.images.adapter import ImageAdapter, OpenAIImages
+from app.images.adapter import ImageAdapter
 from app.live.upstream import Connector, gemini_connection
 from app.observability.retention import retention_worker
 
@@ -50,10 +50,20 @@ def create_app(
     account_hooks: AccountHooks | None = None,
     live_connector: Connector = gemini_connection,
     image_adapter: ImageAdapter | None = None,
+    provider_transport: httpx.AsyncBaseTransport | None = None,
+    secret_store: SecretStore | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else load_settings()
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
+
+    if config.environment == "production" and (
+        provider_transport is not None
+        or secret_store is not None
+        or image_adapter is not None
+        or live_connector is not gemini_connection
+    ):
+        raise ConfigurationError("Production requires managed provider transports.")
 
     defaults = ControlSettings(
         **config.credits.model_dump(include=set(ControlSettings.model_fields)),
@@ -86,21 +96,24 @@ def create_app(
             )
         app.state.auth = None
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(30, connect=5), trust_env=False, follow_redirects=False
-            ) as provider_http:
-                provider_settings = config.provider_settings()
-                app.state.image_adapters = {
-                    "openai": image_adapter
-                    or OpenAIImages(provider_http, provider_settings.openai_base_url)
-                }
-                app.state.catalogue = Catalogue(
-                    {
-                        "openai": OpenAIAdapter(provider_http, provider_settings),
-                        "gemini": GeminiAdapter(provider_http, provider_settings),
-                    },
-                    Credentials(provider_settings, local=config.environment != "production"),
+            async with (
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(30, connect=5),
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=provider_transport or ProviderTransport(),
+                ) as provider_http,
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(4, connect=2), trust_env=False, follow_redirects=False
+                ) as secrets_http,
+            ):
+                secrets = secret_store or (
+                    GoogleSecrets(secrets_http, config.gcp_project)
+                    if config.environment == "production"
+                    else MemorySecrets()
                 )
+                app.state.image_adapter = image_adapter
+                app.state.catalogue = Catalogue(provider_http, secrets)
                 app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
                 app.state.credits = Credits(
                     database.sessions, app.state.catalogue, config.credits, defaults

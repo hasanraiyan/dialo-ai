@@ -7,12 +7,16 @@ from secrets import token_bytes
 from uuid import UUID
 
 from pydantic import SecretStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import DeviceSession, User
 from app.auth.service import Principal
 from app.auth.settings import AuthSettings
 from app.auth.tokens import Tokens
 from app.auth.types import AccessIdentity, Client
+from app.catalogue.models import Provider as ProviderRow
+from app.catalogue.models import ProviderCredential
 from app.catalogue.schemas import (
     Capability,
     ModelConfig,
@@ -21,7 +25,8 @@ from app.catalogue.schemas import (
     ProviderConfig,
     RequestLimits,
 )
-from app.catalogue.service import CatalogueAdmin
+from app.catalogue.secrets import CredentialUnavailable
+from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.core.identifiers import new_uuid7
 from app.credits.service import Credits
 from app.credits.wallet import CreditAccountHooks
@@ -92,7 +97,8 @@ class ProviderFactory:
         self.opened = 0
 
     @asynccontextmanager
-    async def __call__(self, key: SecretStr) -> AsyncIterator[Provider]:
+    async def __call__(self, url: str, key: SecretStr) -> AsyncIterator[Provider]:
+        assert url == "wss://gemini.example.test/ws/gemini-live"
         assert key.get_secret_value() == "live-mock-key"
         provider = Provider()
         self.opened += 1
@@ -117,26 +123,78 @@ async def seed_model(credits: Credits, upstream_model: str = "gemini-live-exampl
     )
     actor = Principal(User(role="super_admin", status="active"), DeviceSession())
     admin = CatalogueAdmin(credits.catalogue)
-    local_ref = "env:gemini"
     async with credits.sessions.begin() as db:
-        await admin.configure_provider(
+        await seed_provider(
             db,
+            credits.catalogue,
             actor,
             "gemini",
-            ProviderConfig(
-                adapter="gemini",
-                secret_ref=local_ref,
-                display_name="Gemini",
-                enabled=True,
-            ),
+            "gemini",
+            "live-mock-key",
+            "https://gemini.example.test/v1beta",
+            "wss://gemini.example.test/ws/gemini-live",
         )
         await admin.configure_model(db, actor, MODEL, "gemini", model)
         await admin.publish_pricing(
             db, actor, MODEL, PricingInput(rates=dict.fromkeys(LIVE_UNITS, price))
         )
         await admin.configure_model(
-            db, actor, MODEL, "gemini", model.model_copy(update={"enabled": True})
+            db,
+            actor,
+            MODEL,
+            "gemini",
+            model.model_copy(update={"enabled": True, "published": True}),
         )
+
+
+async def seed_provider(
+    db: AsyncSession,
+    catalogue: Catalogue,
+    actor: Principal,
+    provider_id: str,
+    adapter: str,
+    key: str,
+    base_url: str,
+    live_url: str | None = None,
+) -> None:
+    admin = CatalogueAdmin(catalogue)
+    config = ProviderConfig(
+        adapter=adapter,
+        display_name=adapter,
+        base_url=base_url,
+        live_url=live_url,
+    )
+    provider = await db.get(ProviderRow, provider_id)
+    if provider is None:
+        await admin.configure_provider(db, actor, provider_id, config)
+        provider = await db.get(ProviderRow, provider_id)
+    assert provider is not None
+    current = await db.scalar(
+        select(ProviderCredential).where(ProviderCredential.provider_id == provider_id)
+    )
+    if current and current.secret_ref:
+        try:
+            await catalogue.secrets.access(current.secret_ref)
+            return
+        except CredentialUnavailable:
+            await db.delete(current)
+    credential_id = new_uuid7()
+    reference = await catalogue.secrets.create(credential_id, SecretStr(key))
+    db.add(
+        ProviderCredential(
+            id=credential_id,
+            provider_id=provider_id,
+            label="Fixture",
+            priority=100,
+            enabled=True,
+            secret_ref=reference,
+            endpoint_revision=provider.endpoint_revision,
+        )
+    )
+    await db.flush()
+    await admin.configure_provider(
+        db, actor, provider_id, config.model_copy(update={"enabled": True})
+    )
 
 
 async def seed_device(

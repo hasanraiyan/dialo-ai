@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -7,13 +8,14 @@ from uuid import UUID
 
 from anyio import CancelScope
 from fastapi import WebSocket
-from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import WebSocketException
 
 from app.auth.types import InvalidCredential
+from app.catalogue.adapters import ProviderError
 from app.catalogue.schemas import Capability, PricingInput, UsageUnit
+from app.catalogue.service import RoutingSnapshot, SelectedCredential
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
 from app.live.protocol import (
@@ -40,7 +42,9 @@ HEADROOM_TURNS = 2
 @dataclass(frozen=True)
 class LiveTarget:
     upstream_setup: dict[str, object]
-    key: SecretStr
+    url: str
+    credential: SelectedCredential
+    route: RoutingSnapshot
     turn_ceiling: dict[UsageUnit, int]
     duration: int
 
@@ -56,7 +60,7 @@ async def target_for(credits: Credits, setup: Setup, session_seconds: int) -> Li
         model, provider, price = await credits.catalogue.lookup(
             db, setup.public_model, Capability.LIVE
         )
-        if provider.adapter != "gemini":
+        if provider.adapter != "gemini" or not provider.live_url:
             raise LiveError("model_unavailable")
         context_limit = model.limits.get("max_input_tokens")
         output_limit = model.limits.get("max_output_tokens")
@@ -75,11 +79,13 @@ async def target_for(credits: Credits, setup: Setup, session_seconds: int) -> Li
                 raise LiveError("feature_disabled")
             session_seconds = policy.settings.live_session_seconds
         payload = setup.upstream(model.upstream_id, output_limit)
-        key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
+        credential = await credits.catalogue.credential(db, provider)
         duration = min(session_seconds, model.limits.get("max_session_seconds") or session_seconds)
         return LiveTarget(
             payload,
-            key,
+            provider.live_url,
+            credential,
+            RoutingSnapshot.capture(model, provider, price),
             {
                 UsageUnit.INPUT_TOKEN: context_limit,
                 UsageUnit.AUDIO_INPUT_TOKEN: context_limit,
@@ -186,6 +192,9 @@ class LiveSession:
                         task.result()
         except TimeoutError:
             raise LiveError("deadline") from None
+        except ProviderError as error:
+            await self.target.credential.report_failure(self.credits.sessions, error.code)
+            raise LiveError("provider_unavailable") from None
         finally:
             # Cancel the pumps first. The upstream context completes its close before accounting.
             self.accepting = False
@@ -248,21 +257,26 @@ class LiveSession:
         self.client_epoch += 1
 
     async def _read_provider(self) -> None:
-        async with self.connect(self.target.key) as upstream:
+        escaped_key = json.dumps(self.target.credential.key.get_secret_value())[1:-1]
+        async with self.connect(self.target.url, self.target.credential.key) as upstream:
             self.upstream = upstream
             self.setup_attempted = True
             async with asyncio.timeout(FRAME_TIMEOUT):
                 await upstream.send(encode(self.target.upstream_setup))
                 raw = await upstream.recv()
             first = decode(raw, MAX_PROVIDER_FRAME, "provider_protocol_error")
-            if set(first) != {"setupComplete"} or not isinstance(first["setupComplete"], dict):
+            if (
+                set(first) != {"setupComplete"}
+                or not isinstance(first["setupComplete"], dict)
+                or escaped_key in encode(first)
+            ):
                 raise LiveError("provider_protocol_error")
             self.ready = True
             self.last_activity = self.clock()
             await self._send_client(first)
             while True:
                 frame = decode(await upstream.recv(), MAX_PROVIDER_FRAME, "provider_protocol_error")
-                if "error" in frame:
+                if "error" in frame or escaped_key in encode(frame):
                     raise LiveError("provider_unavailable")
                 outgoing = {
                     key: value

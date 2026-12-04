@@ -81,6 +81,7 @@ async def live(websocket: WebSocket) -> None:
     )
     trace_started_at = datetime.now(UTC)
     public_model: str | None = None
+    provider_id: str | None = None
     succeeded = False
     session: LiveSession | None = None
     context = request_id_context.set(request_id)
@@ -101,6 +102,7 @@ async def live(websocket: WebSocket) -> None:
             raise LiveError("setup_timeout") from None
         public_model = setup.public_model
         target = await target_for(credits, setup, websocket.app.state.live_timeout)
+        provider_id = target.route.provider_id
         await credits.reserve(
             user_id=principal.user.id,
             request_id=inference_id,
@@ -108,6 +110,8 @@ async def live(websocket: WebSocket) -> None:
             capability=Capability.LIVE,
             maximum=target.remaining_headroom({}),
             duration_seconds=target.duration,
+            route=target.route,
+            credential=target.credential,
         )
         connector = cast(Connector, websocket.app.state.live_connector)
         session = LiveSession(
@@ -148,7 +152,7 @@ async def live(websocket: WebSocket) -> None:
                 if closure.code == "provider_disconnected"
                 else "error",
                 public_model,
-                "gemini",
+                provider_id,
                 {str(unit): amount for unit, amount in session.totals.items()}
                 if session is not None
                 else None,

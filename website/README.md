@@ -23,15 +23,21 @@ Production builds, including deployment previews, require live configuration. Lo
 3. Start disposable PostgreSQL and migrate it using the [backend setup instructions](../backend/README.md). Serve the backend and website over trusted HTTPS on the same site, for example two origins under a local development domain with trusted certificates and a local TLS proxy. Configure the website with the browser-reachable API origin. A generic cross-site Vercel preview cannot use the API's SameSite=Strict refresh cookie.
 4. Run `pnpm install --frozen-lockfile` and `pnpm dev` from this directory. Open the HTTPS website at `/dashboard`. For admin checks, use a test account provisioned with the appropriate backend role.
 
-The browser sends credentials only when FastAPI sets, rotates or clears the host-only refresh cookie. Web Locks coordinate refresh across tabs and access JWTs stay in memory. A lost rotation response requires signing in again. Keep backend signing keys, digest keys, database credentials, and provider keys in backend-only untracked configuration. The website uses no Google client secret.
+The browser sends cookies only when FastAPI sets, rotates or clears the host-only refresh cookie. Web Locks coordinate refresh across tabs and access JWTs stay in memory. A lost rotation response requires signing in again. Keep backend signing keys, digest keys, and database credentials in backend-only untracked configuration. The website uses no Google client secret.
 
 History and diagnostic consent are independent. Users can inspect their trace metadata and erase their own records. Operators use an account ID and reason to search or inspect trace metadata, and make a separate reasoned request for redacted diagnostic text. Verified usage and charged credits come from a matching settled request for the trace owner.
+
+## Provider onboarding
+
+In **Providers**, a Super Admin can add a disabled provider, enter its HTTPS API base and optional Gemini Live WSS endpoint, and add write-only credentials. The credential list shows a masked identifier, priority, state, cooldown and optional request quota. Use a new password entry to rotate a key. Revoke existing keys before changing a configured endpoint.
+
+After testing the connection, use **Fetch models** to preview upstream models and choose which to import. Imports are unpublished drafts. In **Model catalogue**, open an imported draft by public model ID or add a model manually. Configure capabilities and limits, then publish a pricing version. Set spend caps under **Settings & flags** and enable the provider. A bounded chat test requires an audit reason and confirmation of the cost. Enable and publish the model to make it available in the user catalogue. Disabling it or its provider blocks new inference requests.
 
 ## Testing
 
 From `website/`, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. For a production check, configure live mode and run `pnpm build`. Verify that a production build in mock mode fails.
 
-The browser suite starts a production Next.js build and a loopback-only FastAPI test process against migrated disposable PostgreSQL. The test server uses signed test identity proofs through the normal backend Google verifier. The browser substitutes the Google button callback only in its test context.
+The browser suite starts a production Next.js build and a loopback-only FastAPI test process against migrated disposable PostgreSQL. The test server uses signed test identity proofs through the normal backend Google verifier and an isolated provider transport for the onboarding scenario. The browser substitutes the Google button callback only in its test context.
 
 1. Start the `postgres-test` Compose service in `backend/` with a generated disposable password. Export `DIALO_TEST_DATABASE_URL` for the loopback `dialo_test` database and `DIALO_E2E_PYTHON` pointing at the backend virtual environment's Python. Run backend Ruff, mypy, and `DIALO_REQUIRE_POSTGRES_TESTS=1 python -m pytest` in that environment. Run the suites sequentially because backend tests exercise migrations.
 2. Generate temporary test TLS files and point `DIALO_E2E_CERT` and `DIALO_E2E_KEY` to their absolute paths. For example, run this in a temporary directory.

@@ -15,7 +15,6 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.auth.settings import AuthSettings
-from app.catalogue.secrets import ProviderSettings
 from app.credits.config import CreditSettings
 
 Environment = Literal["local", "test", "production"]
@@ -77,23 +76,9 @@ class Settings(BaseSettings):
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
     auth: AuthSettings | None = None
     credits: CreditSettings = Field(default_factory=CreditSettings)
-    providers: ProviderSettings = Field(default_factory=ProviderSettings)
-    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
-    gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
-    openai_base_url: Literal["https://api.openai.com/v1"] | None = Field(
-        default=None, validation_alias="OPENAI_BASE_URL"
+    gcp_project: str | None = Field(
+        default=None, pattern=r"^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})$"
     )
-    gemini_base_url: Literal["https://generativelanguage.googleapis.com/v1beta"] | None = Field(
-        default=None, validation_alias="GEMINI_BASE_URL"
-    )
-
-    def provider_settings(self) -> ProviderSettings:
-        overrides = {
-            name: value
-            for name in ("openai_api_key", "gemini_api_key", "openai_base_url", "gemini_base_url")
-            if (value := getattr(self, name)) is not None
-        }
-        return self.providers.model_copy(update=overrides)
 
     @field_validator("database_url")
     @classmethod
@@ -110,10 +95,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_ca_policy(self) -> Self:
-        if self.environment == "production":
-            providers = self.provider_settings()
-            if providers.openai_api_key is not None or providers.gemini_api_key is not None:
-                raise ValueError("production provider keys require Secret Manager mounts")
         if self.db_tls_ca_file and self.database_tls == "disable":
             raise ValueError("a database CA file requires verify-full TLS")
         return self
@@ -138,11 +119,7 @@ def load_settings() -> Settings:
         issues = []
         for error in exc.errors(include_input=False, include_context=False, include_url=False):
             field = "__".join(str(part).upper() for part in error["loc"]) or "DATABASE_TLS"
-            variable = (
-                field
-                if field.startswith(("OPENAI_", "GEMINI_")) or field == "PORT"
-                else f"DIALO_{field}"
-            )
+            variable = field if field == "PORT" else f"DIALO_{field}"
             issues.append(f"{variable} ({error['msg']})")
         raise ConfigurationError("Invalid configuration: " + ", ".join(issues)) from None
     except (OSError, ValueError):
