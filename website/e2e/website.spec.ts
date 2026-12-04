@@ -16,7 +16,7 @@ async function android(request: APIRequestContext, account: string) {
   const response = await request.post(v1 + "/auth/challenge", { data: { client: "android" } });
   expect(response.ok()).toBe(true);
   const id_token = await challenge(request, account, (await response.json()).nonce, "android");
-  const login = await request.post(v1 + "/auth/google", { data: { client: "android", id_token } });
+  const login = await request.post(v1 + "/auth/google", { data: { client: "android", id_token, device_label: "Test device" } });
   expect(login.ok()).toBe(true);
   const session = await login.json();
   const headers = { Authorization: "Bearer " + session.access_token };
