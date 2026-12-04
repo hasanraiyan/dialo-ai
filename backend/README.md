@@ -1,6 +1,6 @@
 # Dialo Cloud backend
 
-Dialo Cloud is a FastAPI modular monolith with PostgreSQL, SQLAlchemy 2.0 async and Alembic. `app/api` owns the HTTP routes, `app/core` owns configuration and HTTP infrastructure, and `app/db` owns the engine and session factory. `app/auth` owns Google identity, RBAC, device sessions and account lifecycle. Authentication can be configured independently of local operational probes. [Implementation plan](PLAN.md) · [Authentication contracts](docs/authentication.md) · [Android and provider contract review](docs/contract-review.md)
+Dialo Cloud is a FastAPI modular monolith with PostgreSQL, SQLAlchemy 2.0 async and Alembic. `app/api` owns the HTTP routes, `app/core` owns configuration and HTTP infrastructure, and `app/db` owns the engine and session factory. `app/auth` owns Google identity, RBAC, device sessions and account lifecycle. Authentication can be configured independently of local operational probes. [Implementation plan](PLAN.md) · [Authentication contracts](docs/authentication.md) · [Admin control plane](docs/admin-control-plane.md) · [Android and provider contract review](docs/contract-review.md)
 
 ## Windows PowerShell setup
 

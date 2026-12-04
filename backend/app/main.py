@@ -9,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
+from app.api.admin import config_router
+from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.catalogue import router as catalogue_router
 from app.api.chat import router as chat_router
@@ -26,6 +28,7 @@ from app.auth.types import IdentityUnavailable, InvalidCredential
 from app.catalogue.adapters import GeminiAdapter, OpenAIAdapter
 from app.catalogue.secrets import Credentials
 from app.catalogue.service import Catalogue, CatalogueAdmin
+from app.control.policy import Settings as ControlSettings
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_validation_error
 from app.core.middleware import RequestMiddleware
@@ -51,6 +54,13 @@ def create_app(
     config = settings if settings is not None else load_settings()
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
+
+    defaults = ControlSettings(
+        **config.credits.model_dump(include=set(ControlSettings.model_fields)),
+        history_retention_days=config.history_retention_days,
+        trace_retention_days=config.trace_retention_days,
+        live_session_seconds=config.live_timeout_seconds,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -92,7 +102,9 @@ def create_app(
                     Credentials(provider_settings, local=config.environment != "production"),
                 )
                 app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
-                app.state.credits = Credits(database.sessions, app.state.catalogue, config.credits)
+                app.state.credits = Credits(
+                    database.sessions, app.state.catalogue, config.credits, defaults
+                )
                 interval = 0 if config.environment == "test" else config.credits.recovery_interval
                 async with recovery(app.state.credits, interval):
                     if config.auth is None:
@@ -124,6 +136,7 @@ def create_app(
         openapi_url="/openapi.json" if config.environment == "local" else None,
         redirect_slashes=False,
     )
+    app.state.control_defaults = defaults
     app.state.live_connector = live_connector
     app.state.live_timeout = config.live_timeout_seconds
     app.state.live_idle_timeout = config.live_idle_timeout_seconds
@@ -135,7 +148,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(config.auth.browser_origins),
             allow_credentials=True,
-            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=[
                 "Authorization",
                 "Content-Type",
@@ -159,6 +172,8 @@ def create_app(
     app.add_exception_handler(IdentityUnavailable, identity_unavailable)
     app.include_router(router)
     app.include_router(auth_router)
+    app.include_router(admin_router)
+    app.include_router(config_router)
     app.include_router(catalogue_router)
     app.include_router(chat_router)
     app.include_router(images_router)

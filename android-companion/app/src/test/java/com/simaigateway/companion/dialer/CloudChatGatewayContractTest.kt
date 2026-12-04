@@ -3,6 +3,8 @@ package com.simaigateway.companion.dialer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import java.io.IOException
 import org.junit.Test
 
 class CloudChatGatewayContractTest {
@@ -45,6 +47,22 @@ class CloudChatGatewayContractTest {
         assertEquals(
             "You do not have enough Dialo Credits for this request.",
             ChatClient.errorText(429, """{"error":{"code":"insufficient_credits","message":"You do not have enough Dialo Credits for this request."}}"""),
+        )
+    }
+
+    @Test
+    fun `managed dispatch checks typed flags and rejects malformed config`() {
+        val body = """{"version":3,"flags":{"chat":false,"live":true,"images":true,"history":true,"tracing":true}}"""
+        val config = DialoCloudConfig.decode(body)
+        assertEquals(3L, config.version)
+        config.requireEnabled(CloudFeature.LIVE)
+        assertThrows(IOException::class.java) { config.requireEnabled(CloudFeature.CHAT) }
+        assertThrows(IOException::class.java) {
+            DialoCloudConfig.decode(body.replace("false", "\"false\""))
+        }
+        assertEquals(
+            "This Dialo Cloud feature is disabled.",
+            ChatClient.errorText(403, """{"error":{"code":"feature_disabled","message":"This Dialo Cloud feature is disabled."}}"""),
         )
     }
 }

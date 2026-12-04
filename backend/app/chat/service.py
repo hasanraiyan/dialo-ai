@@ -131,6 +131,7 @@ class Flight:
         trace_retention_days: int,
         trace_sample_rate: float,
         trace_sessions: async_sessionmaker[AsyncSession],
+        required: frozenset[Capability],
     ) -> None:
         self.credits = credits
         self.user_id = user_id
@@ -149,6 +150,7 @@ class Flight:
         self.trace_retention_days = trace_retention_days
         self.trace_sample_rate = trace_sample_rate
         self.trace_sessions = trace_sessions
+        self.required = required
         self.started_at = datetime.now(UTC)
         self.error_code: str | None = None
         self.result = TurnResult({tool.name for tool in request.tools})
@@ -163,6 +165,10 @@ class Flight:
             await asyncio.sleep(SESSION_CHECK_SECONDS)
             try:
                 await self.check()
+                await self.credits.check_running(self.user_id, self.id, self.required)
+            except CreditError as error:
+                self.stop(str(error))
+                return
             except InvalidCredential:
                 self.stop("session_ended")
                 return
@@ -182,7 +188,7 @@ class Flight:
         provider_context = provider_request_id_context.set(None)
         try:
             await self.check()
-            deadline = await self.credits.start(self.user_id, self.id)
+            deadline = await self.credits.start(self.user_id, self.id, self.required)
             started = True
             watcher = asyncio.create_task(self._watch())
             remaining = (deadline - datetime.now(UTC)).total_seconds()
@@ -378,4 +384,5 @@ async def prepare(
         trace_retention_days,
         trace_sample_rate,
         trace_sessions,
+        frozenset(capabilities),
     )

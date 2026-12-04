@@ -69,6 +69,11 @@ async def target_for(credits: Credits, setup: Setup, session_seconds: int) -> Li
             or not set(LIVE_UNITS) <= rates.keys()
         ):
             raise LiveError("model_unavailable")
+        policy = await credits.runtime_policy(db)
+        if policy is not None:
+            if not policy.flags.live:
+                raise LiveError("feature_disabled")
+            session_seconds = policy.settings.live_session_seconds
         payload = setup.upstream(model.upstream_id, output_limit)
         key = credits.catalogue.credentials.resolve(provider.adapter, provider.secret_ref)
         duration = min(session_seconds, model.limits.get("max_session_seconds") or session_seconds)
@@ -374,10 +379,22 @@ def live_error(error: Exception) -> LiveError:
     if isinstance(error, InvalidCredential):
         return LiveError("session_ended")
     if isinstance(error, CreditError):
+        if str(error) == "model_not_found":
+            return LiveError("model_unavailable")
+        if str(error) == "live_session_inactive":
+            return LiveError("deadline")
+        if str(error) == "inactive_user":
+            return LiveError("session_ended")
         if str(error) in CLOSE_USER_ERRORS:
             return LiveError(str(error))
         return LiveError("live_unavailable")
     return LiveError("live_unavailable")
 
 
-CLOSE_USER_ERRORS = {"insufficient_credits", "spending_cap", "live_session_active", "rate_limited"}
+CLOSE_USER_ERRORS = {
+    "feature_disabled",
+    "insufficient_credits",
+    "spending_cap",
+    "live_session_active",
+    "rate_limited",
+}

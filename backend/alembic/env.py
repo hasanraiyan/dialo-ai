@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth import models as auth_models  # noqa: F401
 from app.catalogue import models as catalogue_models  # noqa: F401
+from app.control import models as control_models  # noqa: F401
 from app.core.config import ConfigurationError, load_settings
 from app.credits import models as credit_models  # noqa: F401
 from app.db.base import Base

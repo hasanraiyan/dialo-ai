@@ -47,11 +47,17 @@ class ImageFlight:
         self.result: ImageResult | None = None
         self.provider_request_id: str | None = None
 
+    @property
+    def required(self) -> frozenset[Capability]:
+        return (
+            frozenset({Capability.IMAGE_EDIT}) if self.request.source is not None else frozenset()
+        )
+
     async def run(self, check: Callable[[], Awaitable[None]]) -> str:
         marker = provider_request_id_context.set(None)
         try:
             await check()
-            deadline = await self.credits.start(self.user, self.id)
+            deadline = await self.credits.start(self.user, self.id, self.required)
             self.started = True
             async with asyncio.timeout(max(0, (deadline - datetime.now(UTC)).total_seconds())):
                 self.result = await self.adapter.run(self.model, self.key, self.request)
