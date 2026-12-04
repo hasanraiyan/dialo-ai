@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
+import { ADMIN_DASHBOARD_NAV_ITEMS, PUBLIC_FOOTER_ITEMS, PUBLIC_NAV_ITEMS, USER_DASHBOARD_NAV_ITEMS } from "../lib/navigation";
 
 const api = "https://api.dialo.localhost:3444";
 const loopback = "https://127.0.0.1:3444";
@@ -54,6 +55,86 @@ async function perform(page: Page, action: string, reason: string, details?: () 
   await button.click();
   await confirm(page);
 }
+
+const viewportWidths = [320, 375, 768, 1024, 1440, 1920];
+
+async function expectResponsive(page: Page) {
+  for (const width of viewportWidths) {
+    await page.setViewportSize({ width, height: 900 });
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      return root.scrollWidth - root.clientWidth;
+    });
+    expect(overflow, `${new URL(page.url()).pathname} at ${width}px`).toBe(0);
+  }
+}
+
+test("public pages fit all viewport widths and support keyboard navigation", async ({ page }) => {
+  test.setTimeout(60_000);
+  for (const { href } of [...PUBLIC_NAV_ITEMS, ...PUBLIC_FOOTER_ITEMS]) {
+    await page.goto(href);
+    await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toBeVisible();
+    await expectResponsive(page);
+  }
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+
+  const menu = page.getByRole("button", { name: "Open navigation menu" });
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("link", { name: "Features", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Features", exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Overview" }).click();
+  await page.getByRole("main").getByRole("link", { name: "Check beta availability" }).click();
+  await expect(page.getByRole("heading", { name: "Download and beta access" })).toBeVisible();
+});
+
+test("real dashboard and admin sections fit all viewport widths", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const subject = fixture("operator");
+  const { profile } = await android(request, subject);
+  expect((await request.post(loopback + "/_test/role/" + profile.id)).ok()).toBe(true);
+  await google(page.context(), request, subject);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/admin");
+  const signIn = page.getByRole("button", { name: "Continue with Google" });
+  await expect(signIn).toBeVisible();
+  await expectResponsive(page);
+  await signIn.click();
+
+  const main = page.locator("#dashboard-main");
+  await expect(main).toBeVisible();
+  const paths = new Set([...ADMIN_DASHBOARD_NAV_ITEMS, ...USER_DASHBOARD_NAV_ITEMS].map(({ href }) => href));
+  for (const path of paths) {
+    await page.goto(path);
+    await expect(main.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(main.locator('[aria-busy="true"]')).toHaveCount(0);
+    await expectResponsive(page);
+  }
+
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.getByRole("button", { name: "Open Dialo Cloud navigation" }).click();
+  await page.getByRole("dialog").getByRole("link", { name: "Device sessions", exact: true }).or(
+    page.getByRole("dialog").getByRole("link", { name: "Sessions", exact: true }),
+  ).click();
+  await expect(main.getByRole("heading", { name: "Device sessions" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const table = main.getByRole("region", { name: /scroll area/i });
+  await table.focus();
+  await expect(table).toBeFocused();
+});
 
 test("Android and web share identity and credits, and admin tracing requires consent and audit", async ({ browser, page, request }) => {
   test.setTimeout(75_000);
@@ -172,6 +253,7 @@ test("account history, audited credit adjustment, revocation and fresh-proof del
   await page.goto("/dashboard/conversations");
   await page.getByRole("link", { name: "Cloud fixture history" }).click();
   await expect(page.getByText("A fixture history message")).toBeVisible();
+  await expectResponsive(page);
   await page.getByRole("button", { name: "Delete conversation" }).click();
   await confirm(page);
   await expect(page.getByText("Conversation deleted.")).toBeVisible();

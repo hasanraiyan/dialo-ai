@@ -3,6 +3,8 @@
 import { useId, type ReactNode } from "react";
 
 import { DashboardShell } from "@/components/shells/dashboard-shell";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { USER_DASHBOARD_NAV_ITEMS } from "@/lib/navigation";
 import type { WebsiteServices } from "@/lib/services";
 
@@ -20,21 +22,20 @@ function PreviewControl() {
   const { scenario, setScenario } = useDashboard();
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 px-3 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-border bg-card px-4 py-3">
       <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
         Mock data · Local preview only
       </p>
-      <div className="flex items-center gap-2">
-        <label htmlFor={inputId} className="text-xs font-medium text-muted-foreground">Preview data</label>
-        <select
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor={inputId}>Preview data</Label>
+        <NativeSelect
           id={inputId}
           value={scenario}
           onChange={(event) => setScenario(event.target.value as DashboardScenario)}
-          className="min-h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
         >
-          {Object.entries(scenarios).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
+          {Object.entries(scenarios).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}
+        </NativeSelect>
       </div>
     </div>
   );

@@ -35,6 +35,7 @@ export interface DataTableProps<T> {
   errorMessage?: string;
   onRetry?: () => void;
   className?: string;
+  tableClassName?: string;
 }
 
 export function DataTable<T>({
@@ -48,6 +49,7 @@ export function DataTable<T>({
   errorMessage = "Unable to load table records.",
   onRetry,
   className,
+  tableClassName,
 }: DataTableProps<T>) {
   if (status === "loading") {
     return <LoadingState label={`Loading ${caption}`} rows={4} className={className} />;
@@ -70,11 +72,11 @@ export function DataTable<T>({
   return (
     <div
       className={cn(
-        "overflow-hidden rounded-xl border border-border bg-card",
+        "max-w-full min-w-0 rounded-xl border border-border bg-card",
         className
       )}
     >
-      <Table>
+      <Table scrollLabel={`${caption} scroll area`} className={tableClassName}>
         <TableCaption className="sr-only">{caption}</TableCaption>
         <TableHeader>
           <TableRow>

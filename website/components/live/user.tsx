@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { credits } from "@/lib/live-api";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
@@ -100,7 +102,7 @@ function Account() {
     <Operation label="Delete Cloud account" destructive
       description="Permanently erase your Cloud account, history and trace content, then revoke all sessions. Retained ledger records are pseudonymized. Backups expire on their configured schedule. Android-local data stays on your device."
       run={async () => setDeleting(true)} />
-    {deleting && <div className="space-y-3 rounded-lg border p-4">
+    {deleting && <div className="space-y-3 rounded-lg border border-border bg-card p-4">
       <p>Verify the same Google account to complete deletion.</p>
       <GoogleProof api={api} clientId={googleClientId} deletion submit={async (proof) => { await api.deleteAccount(proof); broadcastSessionChange(); }} />
       <Button variant="outline" onClick={() => setDeleting(false)}>Cancel deletion</Button>
@@ -119,16 +121,18 @@ export function LiveConversation({ id }: { id: string }) {
   const { api } = useSession();
   const [deleted, setDeleted] = useState(false);
   const path = "/conversations/" + encodeURIComponent(id);
-  return <section className="space-y-4">
-    <Link className="underline" href="/dashboard/conversations">Back to conversations</Link>
-    {deleted ? <p role="status">Conversation deleted.</p> :
+  return <section className="min-w-0 space-y-4">
+    <Link className="inline-flex min-h-10 items-center gap-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground" href="/dashboard/conversations">
+      <ArrowLeft className="size-4" aria-hidden="true" /> Back to conversations
+    </Link>
+    {deleted ? <Alert role="status"><AlertDescription>Conversation deleted.</AlertDescription></Alert> :
       <Data<Conversation & { messages: { id: string; role: string; content: string; created_at: string }[] }> path={path}>{(item) => <>
         <Heading title={item.title} description={`Expires ${date(item.expires_at)}`} />
         <Operation label="Delete conversation" destructive description="Permanently delete the saved conversation and messages."
           run={async () => { await api.request(path, { method: "DELETE" }); setDeleted(true); }} />
-        <ol className="space-y-3">{item.messages.map((message) => <li key={message.id} className="rounded-lg border p-4">
+        <ol className="space-y-3">{item.messages.map((message) => <li key={message.id} className="space-y-2 rounded-lg border border-border bg-card p-4">
           <p className="text-sm text-muted-foreground">{message.role} · {date(message.created_at)}</p>
-          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
         </li>)}</ol>
       </>}</Data>}
   </section>;
@@ -145,7 +149,7 @@ export function LiveUser({ section }: { section: string }) {
         "Cloud features": Object.entries(config.flags).filter(([, enabled]) => enabled).map(([flag]) => flag).join(", ") || "All disabled",
         "Requests per minute": config.user_requests_per_minute, "Live session limit": config.live_session_seconds + " seconds",
       }} />}</Data>
-      <h3 className="font-semibold">Recent usage</h3><UsageTable />
+      <h2 className="font-semibold">Recent usage</h2><UsageTable />
     </> },
     credits: { title: "Credits", content: <WalletBalance /> },
     models: { title: "AI models", content: <Catalogue /> },
@@ -153,7 +157,7 @@ export function LiveUser({ section }: { section: string }) {
     transactions: { title: "Credit transactions", content: <TransactionsTable /> },
     conversations: { title: "Conversations", content: <Records<Conversation> path="/conversations" rowKey={(item) => item.id}
       columns={["Conversation", "Messages", "Updated", "Expires"]}
-      row={(item) => [<Link key="conversation" className="underline" href={"/dashboard/conversations/" + encodeURIComponent(item.id)}>{item.title}</Link>,
+      row={(item) => [<Link key="conversation" className="inline-flex min-h-8 items-center font-medium underline underline-offset-4" href={"/dashboard/conversations/" + encodeURIComponent(item.id)}>{item.title}</Link>,
         item.message_count, date(item.updated_at), date(item.expires_at)]} /> },
     sessions: { title: "Device sessions", content: <SessionsPanel /> },
     profile: { title: "Profile", content: <Fields values={{ Name: name, Email: profile.email, "Account ID": profile.id, Role: profile.role, Status: profile.status }} /> },

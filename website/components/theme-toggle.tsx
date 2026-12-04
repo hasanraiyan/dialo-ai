@@ -7,6 +7,7 @@ import {
   useTheme,
   type ThemePreference,
 } from "@/components/providers/theme-provider";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -27,36 +28,27 @@ export function ThemeToggle({ className }: ThemeToggleProps) {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div
-      role="radiogroup"
+    <RadioGroup
       aria-label="Color theme"
+      value={theme}
+      onValueChange={setTheme}
       className={cn(
-        "inline-flex items-center rounded-lg border border-border bg-muted/60 p-0.5",
-        className
+        "inline-flex w-auto shrink-0 items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5",
+        className,
       )}
     >
-      {THEME_OPTIONS.map(({ value, label, Icon }) => {
-        const checked = theme === value;
-        return (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            aria-label={`${label} theme`}
-            onClick={() => setTheme(value)}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              checked
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Icon className="size-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">{label}</span>
-          </button>
-        );
-      })}
-    </div>
+      {THEME_OPTIONS.map(({ value, label, Icon }) => (
+        <RadioGroupItem
+          key={value}
+          value={value}
+          aria-label={`${label} theme`}
+          title={`${label} theme`}
+          className="min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground data-checked:bg-background data-checked:text-brand-ink"
+        >
+          <Icon className="size-4" aria-hidden="true" />
+          <span className="hidden xl:inline">{label}</span>
+        </RadioGroupItem>
+      ))}
+    </RadioGroup>
   );
 }

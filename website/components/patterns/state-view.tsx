@@ -1,7 +1,9 @@
 import * as React from "react";
 import { AlertTriangle, Ban, Inbox } from "lucide-react";
 
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
@@ -23,15 +25,15 @@ export function LoadingState({
       aria-busy="true"
       aria-label={label}
       className={cn(
-        "space-y-3 rounded-xl border border-border bg-card p-6",
+        "space-y-3 rounded-xl border border-border bg-card p-4 sm:p-6",
         className
       )}
     >
-      <span className="sr-only">{label}</span>
-      <Skeleton className="h-5 w-1/3" />
+      <p className="text-sm font-medium text-muted-foreground">{label}</p>
       {Array.from({ length: rows }).map((_, index) => (
         <Skeleton
           key={index}
+          aria-hidden="true"
           className={cn("h-4", index === rows - 1 ? "w-2/3" : "w-full")}
         />
       ))}
@@ -55,26 +57,26 @@ export function EmptyState({
   className,
 }: EmptyStateProps) {
   return (
-    <div
+    <Empty
       role="status"
       className={cn(
-        "flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 px-6 py-10 text-center",
+        "rounded-xl border border-dashed border-border bg-muted/20 px-4 py-8 sm:px-6 sm:py-10",
         className
       )}
     >
-      <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        <Inbox className="size-5" aria-hidden="true" />
-      </div>
-      <h3 className="text-base font-semibold text-foreground">{title}</h3>
-      <p className="mt-1 max-w-md text-sm text-muted-foreground">
-        {description}
-      </p>
+      <EmptyHeader>
+        <EmptyMedia variant="icon" className="mb-1 size-10 rounded-lg bg-brand-subtle text-brand-ink">
+          <Inbox className="size-5" aria-hidden="true" />
+        </EmptyMedia>
+        <h3 className="text-base font-semibold text-foreground">{title}</h3>
+        <EmptyDescription className="text-sm leading-relaxed">{description}</EmptyDescription>
+      </EmptyHeader>
       {actionLabel && onAction ? (
-        <Button type="button" variant="outline" className="mt-4" onClick={onAction}>
+        <Button type="button" variant="outline" onClick={onAction}>
           {actionLabel}
         </Button>
       ) : null}
-    </div>
+    </Empty>
   );
 }
 
@@ -94,10 +96,9 @@ export function ErrorState({
   className,
 }: ErrorStateProps) {
   return (
-    <div
-      role="alert"
+    <Alert
       className={cn(
-        "flex flex-col items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/5 p-6 text-foreground sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col items-start gap-4 rounded-xl border-destructive/40 bg-destructive/5 p-4 text-foreground sm:flex-row sm:items-center sm:justify-between sm:p-6",
         className
       )}
     >
@@ -106,7 +107,7 @@ export function ErrorState({
           className="mt-0.5 size-5 shrink-0 text-destructive"
           aria-hidden="true"
         />
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <h3 className="text-sm font-semibold">{title}</h3>
           <p className="mt-1 text-sm text-muted-foreground">{message}</p>
         </div>
@@ -116,7 +117,7 @@ export function ErrorState({
           {retryLabel}
         </Button>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
