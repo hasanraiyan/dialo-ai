@@ -15,9 +15,9 @@ from app.api import admin as admin_api
 from app.auth.models import User
 from app.auth.settings import AuthSettings
 from app.auth.types import Client
-from app.catalogue.models import ProviderCredential
+from app.catalogue.models import ProviderCredential, ProviderSecret
 from app.catalogue.schemas import Capability
-from app.catalogue.secrets import CredentialUnavailable
+from app.catalogue.secrets import CredentialUnavailable, PostgresSecrets
 from app.control.models import AuditEvent
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
@@ -480,6 +480,7 @@ async def test_runtime_provider_instances_and_credential_failure_paths(
     auth = {"Authorization": f"Bearer {browser_token}"}
     browser = auth | {"Origin": auth_settings.browser_origins[0], "X-Dialo-CSRF": "1"}
     catalogue = credits.catalogue
+    catalogue.secrets = PostgresSecrets(1, {1: bytes(range(32))})
     routes = {}
 
     for instance in ("alpha", "beta", "compat-alpha", "compat-beta"):
@@ -524,6 +525,22 @@ async def test_runtime_provider_instances_and_credential_failure_paths(
         config["key"] = f"secondary-{key}"
         backup = await api.post(path + "/credentials", headers=browser, json=config)
         assert backup.status_code == 201
+        async with credits.sessions() as db:
+            encrypted = list(
+                await db.scalars(
+                    select(ProviderSecret).where(
+                        ProviderSecret.credential_id.in_(
+                            (UUID(created.json()["id"]), UUID(backup.json()["id"]))
+                        )
+                    )
+                )
+            )
+        assert len(encrypted) == 2
+        assert all(
+            secret not in row.nonce + row.ciphertext
+            for secret in (key.encode(), config["key"].encode())
+            for row in encrypted
+        )
         denied = await api.put(
             path,
             headers=browser,
@@ -599,6 +616,19 @@ async def test_runtime_provider_instances_and_credential_failure_paths(
         assert observed[-1] == ("alpha", f"secondary-{original}")
         revoked = await api.request("DELETE", target, headers=browser, json={"reason": "Revoke"})
         assert revoked.json()["revoked"] and not revoked.json()["cleanup_pending"]
+
+    for provider_path, _, _ in routes.values():
+        credentials = await api.get(provider_path + "/credentials", headers=browser)
+        assert credentials.status_code == 200
+        for credential in credentials.json():
+            if not credential["revoked"]:
+                removed = await api.request(
+                    "DELETE",
+                    provider_path + f"/credentials/{credential['id']}",
+                    headers=browser,
+                    json={"reason": "Clean up integration fixture"},
+                )
+                assert removed.status_code == 200 and removed.json()["revoked"]
 
     async with credits.sessions() as db:
         row = await db.get(ProviderCredential, UUID(identifier))

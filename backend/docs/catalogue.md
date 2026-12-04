@@ -48,44 +48,91 @@ Realtime, REST audio, TTS, STT and embeddings have no gateway. Image requests in
 OpenAI protocols require inline raster results and the supported usage breakdown.
 The gateway never downloads image result URLs.
 
-## Secrets and workload identity
+## Encrypted provider credentials
 
-Use a dedicated Google Cloud project for Dialo provider secrets and enable
-Secret Manager. Set the backend's `DIALO_GCP_PROJECT` to that project's ID or number.
-The Cloud Run runtime service account obtains an access token from its workload
-identity metadata endpoint. The application uses Secret Manager's REST API and
-stores only pinned numeric versions in PostgreSQL. Bind only the following
-permissions to that service account:
+Local and production operation require `DIALO_PROVIDER_ENCRYPTION_KEY`: strict
+base64 encoding of exactly 32 cryptographically random bytes. Generate it with
+`python -c "import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())`.
+Provision it from a protected runtime secret source, separately from database
+backups, OAuth credentials and JWT signing material. Never put it in source
+control, PostgreSQL, the admin UI, logs or diagnostic endpoints. Startup rejects
+missing or malformed keys and never creates a replacement automatically.
+In-memory credentials exist only in isolated test fixtures; local keys persist
+across process restarts in PostgreSQL.
 
-| Scope | Custom-role permissions |
-| --- | --- |
-| Dedicated project | `secretmanager.secrets.create` |
-| Secrets whose resource name begins with `projects/PROJECT_NUMBER/secrets/dialo-provider-` | `secretmanager.versions.add`, `secretmanager.versions.access`, `secretmanager.versions.destroy`, `secretmanager.secrets.delete` |
+The application encrypts each provider value with AES-256-GCM using a fresh
+96-bit nonce. The stable AAD is the byte string
+`b"dialo-provider-secret\\x00" + struct.pack(">I16sII", schema_version,
+credential_uuid_bytes, credential_value_version, key_version)`. Both the
+reference and authenticated data bind the value to its credential and immutable
+version. A reference has the form
+`dialo-db:v1:<32-lowercase-hex-credential-uuid>:<positive-value-version>`.
+Stored schema/key versions, nonce, ciphertext, reference and credential
+ownership are validated; malformed data, unavailable key versions and
+authentication failures make the credential unavailable. The application does
+not fall back to plaintext or another store.
 
-Use a separate conditional project binding for the managed secret prefix. The
-creation permission is evaluated on the project. Use separate identities for
-deployment, migration and operator cleanup. The normal runtime has no list,
-IAM policy mutation or general Secret Manager administrator permissions. Verify
-the bindings with an isolated workload before routing production traffic. [Secret
-Manager IAM](https://cloud.google.com/secret-manager/docs/access-control) · [Cloud
-Run service identity](https://cloud.google.com/run/docs/configuring/services/service-identity)
+Ciphertext and legacy Google Secret Manager references are stored under the
+`dialo_private` PostgreSQL schema. Keep that schema out of Supabase's exposed
+PostgREST schemas. The migration revokes access from `PUBLIC` and, when present,
+the `anon`, `authenticated` and `service_role` roles. Do not grant those roles
+access. The runtime database role needs `USAGE` on `dialo_private` and
+`SELECT`, `INSERT`, `UPDATE` and `DELETE` on `provider_secrets`; it does not need
+access to `legacy_provider_secret_references`. Keep migration ownership and
+runtime grants separate where possible, and do not give broad schema privileges.
+For a dedicated runtime role, grant only the needed object privileges as the
+schema owner:
 
-Local and test environments use an isolated in-memory store with no provider-key
-environment fallback. Local secrets expire when the process restarts. Revoke the
-old local credential metadata and add a fresh test key through the dashboard.
-All provider tests use fixture credentials and mocked upstreams.
+```sql
+GRANT USAGE ON SCHEMA dialo_private TO dialo_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE
+    ON TABLE dialo_private.provider_secrets TO dialo_runtime;
+```
+
+Keep `dialo_private` out of Supabase's exposed schemas; do not add an RLS policy
+or PostgREST endpoint for provider secrets. The API accesses this table only
+through its trusted backend database role.
+The application connects using verified PostgreSQL TLS in production. Restrict
+and audit database access, and protect database backups and encryption key
+backups independently; application-level encryption does not replace database
+least privilege.
 
 ## Rotation, incidents and endpoint protection
 
-Rotate a credential to create a new secret version. The database switches the
-pinned version and clears cooldown in a single transaction. New requests resolve
-the current database configuration. The backend does not cache provider keys
-between requests. An in-flight operation can hold a previously resolved key.
-The application destroys retired versions after the transaction commits. If cleanup
-fails, the response shows pending cleanup. Retrying revocation processes pending
-revocation cleanup. Revoking also deletes the managed secret and all its versions.
-Disable a key to suspend selection without destroying its secret. Revoke the key
-with the upstream vendor as well if it was exposed or must immediately stop working.
+Rotate a credential to create a new immutable encrypted value version. The
+credential row lock serializes version allocation across instances. The new
+ciphertext, active reference, audit event and removal of retired ciphertext share
+one database transaction. A rollback restores the old active value and removes
+the uncommitted new one. Revocation disables the credential and removes all its
+encrypted values atomically; an in-flight request that already resolved a key
+may finish. Disable a key to suspend selection without destroying its encrypted
+value. Revoke the key with the upstream vendor as well if exposed or if it must
+immediately stop working.
+
+Use the following key-version rollout for key rotation:
+
+1. Back up PostgreSQL and separately secure the active key material.
+2. Provision the new key in the authorized old-key map on every instance.
+   Keep the current active key version unchanged and verify all instances can
+   read existing ciphertext.
+3. After all instances are ready, set the new active key version everywhere.
+   During a mixed rollout, every instance must have both keys; otherwise a
+   request routed to an instance without the record's key fails closed.
+4. With all writers on the new active key version, run
+   `python -m app.catalogue.rekey`. It locks credential rows in stable order,
+   verifies each old value, re-encrypts with fresh nonces and correct AAD, checks
+   the new ciphertext, and commits the batch atomically. Re-running it validates
+   all stored ciphertext and should report `0` values re-encrypted.
+5. Confirm the migration command completed and old key versions are no longer
+   present, retain tested backups and recovery material, then remove the old key
+   from runtime configuration only after all instances have restarted with the
+   new keyring.
+
+Do not roll application instances that lack the new keyring while any newly
+encrypted rows depend on it. If key material is lost or mismatched, restore the
+authorized key from a protected backup; never regenerate a replacement for
+existing records. Restore PostgreSQL and key material as a coordinated recovery
+set. A database-only restore cannot recover provider credentials.
 
 The runtime selects the first eligible key. Secret-access failures before dispatch
 may select another key. An upstream rate limit or authentication rejection places
@@ -106,36 +153,35 @@ Use cloud egress policy as an additional deployment control.
 
 ## Migration and recovery
 
-1. Back up PostgreSQL and plan a maintenance window or drain old API revisions.
-   The old code expects a provider column removed by this migration. Update the
-   workload identity configuration and deploy the new application after a
-   dedicated migration job succeeds.
-2. From `backend/`, apply `python -m alembic upgrade head`. Revision
-   `0009_dynamic_providers` keeps provider, model and pricing IDs and all dependent
-   ledger, usage, audit and trace records. It disables existing providers and
-   discards old credential references. It preserves existing model status and
-   gives existing chat models the streaming capability they previously had.
-3. Re-onboard credentials through the Super Admin dashboard. Check legacy model
-   capabilities, input/output limits, prices and provider spend caps before
-   re-enabling traffic. Remove `OPENAI_API_KEY`, `GEMINI_API_KEY`,
-   `OPENAI_BASE_URL`, `GEMINI_BASE_URL`, their `DIALO_PROVIDERS__*` equivalents,
-   and `DIALO_PROVIDERS__SECRET_REFERENCES` from deployment configuration.
-   Remove legacy provider credential mounts. Keep database, TLS, OAuth, JWT,
-   account identity, credit policies and other infrastructure settings.
-4. Prefer forward recovery. For a rehearsed older-schema rollback, drain the
-   application and run `python -m alembic downgrade 0008_admin_control_plane`.
-   This drops dynamic provider endpoint and credential metadata, keeps historical
-   identities and pricing, and leaves providers disabled. It does not delete
-   Google secrets or restore old references. To roll forward again, re-onboard
-   keys. Reconcile any former managed secrets with a separate authorized cleanup
-   identity. The historical baseline migration retains its original column name
-   for upgrades from old installations.
+Back up the database and plan a maintenance window. Drain all old application
+revisions before applying `0010_encrypted_provider_secrets`: older revisions
+expect legacy credential references and cannot read the new encrypted format.
+Provide and verify the encryption key on every new instance before enabling
+credential management or provider traffic.
 
-A database flush failure after writing a secret triggers compensating cleanup.
-On a process crash, upstream timeout with an unknown write outcome, or ambiguous
-database commit, use the managed secret resource list and credential inventory to
-reconcile unused secrets or versions. Do not delete a version referenced by a
-committed credential. The runtime logs cleanup failures without secret content.
+Revision `0010_encrypted_provider_secrets` creates the restricted schema and
+ciphertext table, archives current and retired Google Secret Manager references
+in a private legacy-reference table, clears them from active credential rows and
+disables affected credentials. It does not access or delete remote Google
+secrets, attempt to reconstruct plaintext, or change provider/model identities,
+pricing, balances, usage, traces or audit history. Re-onboard providers with new
+keys through the existing Super Admin API/UI. Legacy references cannot be
+decrypted by this store. Old local `MemorySecrets` values that disappeared after
+a backend restart are unrecoverable and must also be re-onboarded.
+
+Downgrading `0010` is refused while encrypted credential rows or active
+`dialo-db:` references exist. An operator must first revoke/re-onboard as
+appropriate and securely export or remove all encrypted values; then downgrade
+restores archived legacy reference metadata but always leaves affected
+credentials disabled. Test upgrade, refused downgrade, and re-upgrade only on an
+isolated disposable PostgreSQL database. Never test migrations against a
+production or remote Supabase database.
+
+For rollout rollback, prefer rolling forward with corrected configuration.
+Do not start old binaries after migration: they cannot use encrypted values and
+may treat credentials as absent. Keep backups and old keys until integrity and
+provider reads have been verified. A database restore and the matching external
+key backup are both required for disaster recovery.
 
 ## Verification
 

@@ -174,23 +174,25 @@ async def seed_provider(
     )
     if current and current.secret_ref:
         try:
-            await catalogue.secrets.access(current.secret_ref)
+            await catalogue.secrets.access(db, current.secret_ref, current.id)
             return
         except CredentialUnavailable:
+            await catalogue.secrets.remove(db, current.id)
             await db.delete(current)
     credential_id = new_uuid7()
-    reference = await catalogue.secrets.create(credential_id, SecretStr(key))
-    db.add(
-        ProviderCredential(
-            id=credential_id,
-            provider_id=provider_id,
-            label="Fixture",
-            priority=100,
-            enabled=True,
-            secret_ref=reference,
-            endpoint_revision=provider.endpoint_revision,
-        )
+    credential = ProviderCredential(
+        id=credential_id,
+        provider_id=provider_id,
+        label="Fixture",
+        priority=100,
+        enabled=False,
+        secret_ref=None,
+        endpoint_revision=provider.endpoint_revision,
     )
+    db.add(credential)
+    await db.flush()
+    credential.secret_ref = await catalogue.secrets.create(db, credential_id, SecretStr(key))
+    credential.enabled = True
     await db.flush()
     await admin.configure_provider(
         db, actor, provider_id, config.model_copy(update={"enabled": True})

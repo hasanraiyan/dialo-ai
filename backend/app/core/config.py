@@ -1,4 +1,8 @@
+import base64
+import binascii
+import json
 from os import environ
+from re import fullmatch
 from typing import Literal, Self, cast
 
 from pydantic import (
@@ -63,6 +67,22 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=3, ge=1, le=50)
     db_pool_overflow: int = Field(default=0, ge=0, le=50)
     db_pool_timeout: float = Field(default=3, gt=0, le=60)
+    provider_encryption_key: SecretStr | None = Field(default=None, validate_default=True)
+    provider_encryption_key_version: int = Field(default=1, ge=1, le=2_147_483_647)
+    provider_encryption_other_keys: SecretStr | None = None
+
+    @field_validator("provider_encryption_key")
+    @classmethod
+    def validate_provider_encryption_key(
+        cls, value: SecretStr | None, info: ValidationInfo
+    ) -> SecretStr | None:
+        if value is None:
+            if info.data.get("environment") != "test":
+                raise ValueError("DIALO_PROVIDER_ENCRYPTION_KEY is required.")
+            return None
+        decode_provider_key(value.get_secret_value())
+        return value
+
     live_timeout_seconds: int = Field(default=240, ge=1, le=480)
     live_idle_timeout_seconds: int = Field(default=45, ge=1, le=120)
     image_timeout_seconds: int = Field(default=120, ge=1, le=180)
@@ -76,9 +96,6 @@ class Settings(BaseSettings):
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
     auth: AuthSettings | None = None
     credits: CreditSettings = Field(default_factory=CreditSettings)
-    gcp_project: str | None = Field(
-        default=None, pattern=r"^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})$"
-    )
 
     @field_validator("database_url")
     @classmethod
@@ -98,6 +115,67 @@ class Settings(BaseSettings):
         if self.db_tls_ca_file and self.database_tls == "disable":
             raise ValueError("a database CA file requires verify-full TLS")
         return self
+
+    @model_validator(mode="after")
+    def validate_provider_encryption(self) -> Self:
+        if self.provider_encryption_key is None:
+            if self.provider_encryption_other_keys is not None:
+                raise ValueError("additional provider keys require an active key.")
+            return self
+
+        if self.provider_encryption_other_keys is None:
+            return self
+
+        try:
+            values = json.loads(self.provider_encryption_other_keys.get_secret_value())
+        except (json.JSONDecodeError, TypeError):
+            raise ValueError("additional provider keys must be a JSON object.") from None
+        if not isinstance(values, dict):
+            raise ValueError("additional provider keys must be a JSON object.")
+
+        versions: set[int] = set()
+        for version, encoded in values.items():
+            if (
+                not isinstance(version, str)
+                or fullmatch(r"[1-9][0-9]{0,9}", version) is None
+                or not isinstance(encoded, str)
+            ):
+                raise ValueError("additional provider key versions are invalid.")
+            key_version = int(version)
+            if (
+                key_version > 2_147_483_647
+                or key_version == self.provider_encryption_key_version
+                or key_version in versions
+            ):
+                raise ValueError("additional provider key versions are invalid.")
+            decode_provider_key(encoded)
+            versions.add(key_version)
+        return self
+
+    def provider_encryption_keyring(self) -> tuple[int, dict[int, bytes]]:
+        if self.provider_encryption_key is None:
+            raise ConfigurationError("Provider credential encryption is not configured.")
+        keys = {
+            self.provider_encryption_key_version: decode_provider_key(
+                self.provider_encryption_key.get_secret_value()
+            )
+        }
+        if self.provider_encryption_other_keys is not None:
+            values = json.loads(self.provider_encryption_other_keys.get_secret_value())
+            keys.update(
+                {int(version): decode_provider_key(encoded) for version, encoded in values.items()}
+            )
+        return self.provider_encryption_key_version, keys
+
+
+def decode_provider_key(value: str) -> bytes:
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("provider encryption keys must be strict base64 for 32 bytes.") from None
+    if len(decoded) != 32 or base64.b64encode(decoded).decode("ascii") != value:
+        raise ValueError("provider encryption keys must be strict base64 for 32 bytes.")
+    return decoded
 
 
 class ConfigurationError(RuntimeError):

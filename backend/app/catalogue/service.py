@@ -25,7 +25,7 @@ from app.catalogue.adapters import (
     OpenAICompatibleAdapter,
     ProviderError,
 )
-from app.catalogue.models import Model, PricingVersion, Provider, ProviderCredential
+from app.catalogue.models import Model, PricingVersion, Provider, ProviderCredential, ProviderSecret
 from app.catalogue.schemas import (
     GEMINI_MODEL_PATTERN,
     Capability,
@@ -38,7 +38,7 @@ from app.catalogue.schemas import (
     RequestLimits,
     UsageUnit,
 )
-from app.catalogue.secrets import CredentialUnavailable, SecretStore
+from app.catalogue.secrets import CredentialUnavailable, PostgresSecrets, SecretStore
 from app.credits.models import RateWindow
 
 PROTOCOLS: dict[str, type[HTTPChatAdapter]] = {
@@ -139,12 +139,12 @@ class Catalogue:
             raise ModelUnavailable()
         return self.adapters[provider.adapter](self.http, provider.base_url)
 
-    @staticmethod
     def eligible(
+        self,
         provider_id: str | InstrumentedAttribute[str],
         revision: int | InstrumentedAttribute[int],
     ) -> Select[tuple[ProviderCredential]]:
-        return select(ProviderCredential).where(
+        query = select(ProviderCredential).where(
             ProviderCredential.provider_id == provider_id,
             ProviderCredential.endpoint_revision == revision,
             ProviderCredential.enabled.is_(True),
@@ -154,6 +154,18 @@ class Catalogue:
                 ProviderCredential.cooldown_until <= func.clock_timestamp(),
             ),
         )
+        if isinstance(self.secrets, PostgresSecrets):
+            query = query.where(
+                exists(
+                    select(ProviderSecret.reference).where(
+                        ProviderSecret.reference == ProviderCredential.secret_ref,
+                        ProviderSecret.credential_id == ProviderCredential.id,
+                        ProviderSecret.encryption_schema_version == 1,
+                        ProviderSecret.key_version.in_(self.secrets.keys),
+                    )
+                )
+            )
+        return query
 
     async def credential(
         self, db: AsyncSession, provider: Provider, *, check_quota: bool = True
@@ -178,7 +190,9 @@ class Catalogue:
                     if row.secret_ref is not None:
                         try:
                             return SelectedCredential(
-                                row.id, row.secret_ref, await self.secrets.access(row.secret_ref)
+                                row.id,
+                                row.secret_ref,
+                                await self.secrets.access(db, row.secret_ref, row.id),
                             )
                         except CredentialUnavailable:
                             continue

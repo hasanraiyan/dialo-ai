@@ -1,4 +1,3 @@
-from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, cast
@@ -6,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.http import Auth, Current, Db, check_transport, no_store, require_role
@@ -459,21 +458,23 @@ async def create_credential(
         valid_key(body.key)
     except CredentialUnavailable:
         raise HTTPException(422) from None
-    try:
-        reference = await catalogue.secrets.create(credential_id, body.key)
-    except CredentialUnavailable:
-        raise HTTPException(503) from None
     row = ProviderCredential(
         id=credential_id,
         provider_id=provider_id,
         endpoint_revision=provider.endpoint_revision,
-        secret_ref=reference,
+        secret_ref=None,
         label=body.label.replace(key, "[redacted]")[:100],
         priority=body.priority,
-        enabled=body.enabled,
+        enabled=False,
         requests_per_minute=body.requests_per_minute,
     )
     db.add(row)
+    await db.flush()
+    try:
+        row.secret_ref = await catalogue.secrets.create(db, credential_id, body.key)
+    except CredentialUnavailable:
+        raise HTTPException(503) from None
+    row.enabled = body.enabled
     record(
         db,
         request,
@@ -483,15 +484,7 @@ async def create_credential(
         body.reason.replace(key, "[redacted]"),
         {"provider_id": provider_id, "enabled": row.enabled, "priority": row.priority},
     )
-    try:
-        await db.flush()
-    except SQLAlchemyError:
-        await db.rollback()
-        with suppress(CredentialUnavailable):
-            await catalogue.secrets.remove(reference)
-        raise HTTPException(503) from None
-    # A commit failure can have an unknown outcome. Retain the version in that
-    # case so a committed credential remains usable and operators can reconcile it.
+    await db.flush()
     await db.commit()
     return credential_view(row)
 
@@ -515,9 +508,9 @@ async def update_credential(
         raise HTTPException(422)
     catalogue: Catalogue = request.app.state.catalogue
     try:
-        key = (await catalogue.secrets.access(row.secret_ref)).get_secret_value()
+        key = (await catalogue.secrets.access(db, row.secret_ref, row.id)).get_secret_value()
     except CredentialUnavailable:
-        if body.enabled is True or body.label is not None:
+        if changes != {"enabled": False}:
             raise HTTPException(503) from None
         key = None
     if body.label is not None and key:
@@ -548,30 +541,6 @@ async def update_credential(
     return credential_view(row)
 
 
-async def cleanup_credential(
-    db: AsyncSession, catalogue: Catalogue, credential_id: UUID
-) -> CredentialView:
-    row = await db.get(
-        ProviderCredential, credential_id, with_for_update=True, populate_existing=True
-    )
-    if row is None:
-        raise HTTPException(404)
-    try:
-        if row.revoked_at:
-            if row.secret_ref:
-                await catalogue.secrets.remove(row.secret_ref)
-                row.secret_ref = None
-            row.retired_refs = []
-        else:
-            while row.retired_refs:
-                await catalogue.secrets.destroy(row.retired_refs[0])
-                row.retired_refs = row.retired_refs[1:]
-    except CredentialUnavailable:
-        pass
-    await db.commit()
-    return credential_view(row)
-
-
 @router.post("/providers/{provider_id}/credentials/{credential_id}/rotate")
 async def rotate_credential(
     provider_id: PublicID,
@@ -586,17 +555,18 @@ async def rotate_credential(
         raise HTTPException(409)
     catalogue: Catalogue = request.app.state.catalogue
     old_ref = row.secret_ref
-    # Bound the retirement queue when Secret Manager is partially unavailable.
     try:
-        if len(row.retired_refs) >= 10:
-            await catalogue.secrets.destroy(row.retired_refs[0])
-            row.retired_refs = row.retired_refs[1:]
         valid_key(body.key)
-        reference = await catalogue.secrets.rotate(old_ref, body.key)
+        reference = await catalogue.secrets.rotate(db, old_ref, row.id, body.key)
     except CredentialUnavailable:
         raise HTTPException(503) from None
     row.secret_ref = reference
-    row.retired_refs = [*row.retired_refs, old_ref]
+    for retired in [*row.retired_refs, old_ref]:
+        try:
+            await catalogue.secrets.destroy(db, retired, row.id)
+        except CredentialUnavailable:
+            raise HTTPException(503) from None
+    row.retired_refs = []
     row.cooldown_until = None
     record(
         db,
@@ -607,15 +577,9 @@ async def rotate_credential(
         body.reason.replace(body.key.get_secret_value(), "[redacted]"),
         {"provider_id": provider_id},
     )
-    try:
-        await db.flush()
-    except SQLAlchemyError:
-        await db.rollback()
-        with suppress(CredentialUnavailable):
-            await catalogue.secrets.destroy(reference)
-        raise HTTPException(503) from None
+    await db.flush()
     await db.commit()
-    return await cleanup_credential(db, catalogue, credential_id)
+    return credential_view(row)
 
 
 @router.delete("/providers/{provider_id}/credentials/{credential_id}")
@@ -641,8 +605,11 @@ async def revoke_credential(
             body.reason,
             {"provider_id": provider_id},
         )
+    await catalogue.secrets.remove(db, credential_id)
+    row.secret_ref = None
+    row.retired_refs = []
     await db.commit()
-    return await cleanup_credential(db, catalogue, credential_id)
+    return credential_view(row)
 
 
 async def fetch_models(

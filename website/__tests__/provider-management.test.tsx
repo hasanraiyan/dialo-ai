@@ -86,6 +86,35 @@ describe("live provider management", () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
+  it("clears an unsubmitted provider key when the operation is cancelled", async () => {
+    const user = userEvent.setup();
+    session.profile.role = "super_admin";
+    await openProvider(user);
+    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
+    const secret = screen.getByLabelText("Provider API key");
+    fireEvent.change(secret, { target: { value: "fixture-only-cancelled-key" } });
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Provider API key")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
+    expect(screen.getByLabelText("Provider API key")).toHaveValue("");
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("clears an entered key when its credential editor unmounts", async () => {
+    const user = userEvent.setup();
+    session.profile.role = "super_admin";
+    await openProvider(user);
+    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
+    const secret = screen.getByLabelText("Provider API key");
+    fireEvent.change(secret, { target: { value: "fixture-only-unmounted-key" } });
+
+    await user.click(screen.getByRole("button", { name: "Close details" }));
+    expect(secret).toHaveValue("");
+    expect(screen.queryByLabelText("Provider API key")).toBeNull();
+  });
+
   it("previews paginated models and imports only the explicitly selected drafts", async () => {
     const user = userEvent.setup();
     const data = session.api.request.getMockImplementation()!;

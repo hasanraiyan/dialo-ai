@@ -9,9 +9,10 @@ import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { FormField } from "@/components/patterns/form-field";
 import { apiMessage } from "@/lib/live-api";
 
-export function Operation({ label, description, run, reason = false, destructive = false, children, disabled = false, submitDisabled = false }: {
+export function Operation({ label, description, run, reason = false, destructive = false, children, disabled = false, submitDisabled = false, onCancel }: {
   label: string; description: string; run: (reason: string) => Promise<void>;
   reason?: boolean; destructive?: boolean; children?: ReactNode; disabled?: boolean; submitDisabled?: boolean;
+  onCancel?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [why, setWhy] = useState("");
@@ -42,7 +43,12 @@ export function Operation({ label, description, run, reason = false, destructive
             setError(failure instanceof TypeError ? failure.message : apiMessage(failure));
           } finally { inFlight.current = false; setBusy(false); }
         }} />
-      {reason && <Button variant="ghost" disabled={busy} onClick={() => { setEditing(false); setWhy(""); setError(""); }}>Cancel</Button>}
+      {reason && <Button variant="ghost" disabled={busy} onClick={() => {
+        onCancel?.();
+        setEditing(false);
+        setWhy("");
+        setError("");
+      }}>Cancel</Button>}
     </div>
     {busy && <p role="status" className="text-sm text-muted-foreground">Working…</p>}
     {error && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertDescription>{error}</AlertDescription></Alert>}

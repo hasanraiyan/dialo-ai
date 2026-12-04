@@ -171,6 +171,9 @@ def test_access_jwt_rejects_wrong_type_signature_and_claims(auth_settings) -> No
 def test_production_api_requires_auth_but_migrations_can_load_db_settings(monkeypatch) -> None:
     monkeypatch.setenv("DIALO_ENVIRONMENT", "production")
     monkeypatch.setenv("DIALO_DATABASE_URL", "postgresql://operator@localhost/dialo_test")
+    monkeypatch.setenv(
+        "DIALO_PROVIDER_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    )
     with pytest.raises(ConfigurationError, match="DIALO_AUTH"):
         create_app(load_settings())
 
@@ -180,6 +183,9 @@ def test_nested_auth_environment_loads_without_exposing_invalid_secret(
 ) -> None:
     monkeypatch.setenv("DIALO_ENVIRONMENT", "production")
     monkeypatch.setenv("DIALO_DATABASE_URL", "postgresql://operator@localhost/dialo_test")
+    monkeypatch.setenv(
+        "DIALO_PROVIDER_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    )
     for name, value in auth_settings.model_dump(mode="json").items():
         import json
 

@@ -42,5 +42,5 @@ def alembic(settings: Settings, *arguments: str) -> str:
         timeout=25,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stderr or result.stdout
     return result.stdout
