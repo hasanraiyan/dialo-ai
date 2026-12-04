@@ -4,8 +4,9 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Activity, ArrowDownUp, AudioLines, Box, CircleUserRound, CreditCard,
-  LayoutGrid, LogIn, Menu, MessagesSquare, Monitor, Settings2, Shield,
+  Activity, ArrowDownUp, AudioLines, Banknote, Box, CircleUserRound, CreditCard,
+  FileClock, Flag, LayoutGrid, LogIn, Menu, MessagesSquare, Monitor, Network,
+  Settings2, Shield, Users,
   type LucideIcon,
 } from "lucide-react";
 
@@ -24,7 +25,7 @@ import { cn } from "@/lib/utils";
 
 export interface DashboardShellProps {
   areaLabel: string;
-  roleBadge: "User (Mock)" | "Admin (Mock)";
+  roleBadge: "User (Mock)" | "Admin (Mock)" | "Super Admin (Mock)";
   navItems: ReadonlyArray<NavItem>;
   children: React.ReactNode;
 }
@@ -42,6 +43,16 @@ const DASHBOARD_ICONS: Record<string, LucideIcon> = {
   "/dashboard/preferences": Settings2,
   "/dashboard/account": Shield,
   "/dashboard/sign-in": LogIn,
+  "/admin": LayoutGrid,
+  "/admin/users": Users,
+  "/admin/providers": Network,
+  "/admin/models": Box,
+  "/admin/pricing": Banknote,
+  "/admin/credits": CreditCard,
+  "/admin/usage": Activity,
+  "/admin/traces": AudioLines,
+  "/admin/settings": Flag,
+  "/admin/audit": FileClock,
 };
 
 function SidebarNav({

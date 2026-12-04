@@ -51,6 +51,18 @@ The dashboard provider creates one `createMockServices()` instance per mounted t
 
 Live Google Sign-In, authenticated APIs, production account changes, and trace detail belong to the later website integration phases.
 
+## Phase 11D admin dashboard preview
+
+The `/admin` route hierarchy is a local-only operator rehearsal: `/admin/users`, `/admin/providers`, `/admin/models`, `/admin/pricing`, `/admin/credits`, `/admin/usage`, `/admin/traces`, `/admin/settings`, and `/admin/audit`. It uses a separate typed `createMockAdminService()` store and deterministic fixtures under `components/admin/` and `lib/admin-mock.ts`. State is isolated to the mounted admin preview and resets on reload; it does not call an API or persist between tabs.
+
+Admin and Super Admin labels, and the **Development mock role preview** selector, are presentation-only. They do not authenticate anyone or claim to implement authorization. Feature-flag controls are visibly Super Admin-only in the preview, disabled while the Admin mock role is selected, and also rejected by the mock service for that role. The production preview is fail-closed by the same `isDashboardPreviewEnabled` gate used by `/dashboard`; `/admin` never broadens the dashboard gate. Set `DIALO_ENABLE_DASHBOARD_PREVIEW=true` with `NEXT_PUBLIC_DATA_MODE=mock` in local development to preview either route.
+
+All records are synthetic. Provider pages expose only non-secret reference labels (for example `provider.openai.api-key`), never keys, credential payloads or secret-manager access. Trace rows contain safe mock IDs, provider/model labels, outcome, duration, region and timestamp only; trace detail is deferred to Phase 11E. Real backend integration and authentication/authorization are deferred to Phase 11F.
+
+Credit grants and deductions require a positive, bounded amount and a meaningful reason (at least 10 non-whitespace characters). The UI validates before showing an accessible confirmation; the service validates again and does not mutate state on invalid input. A confirmed adjustment changes only the selected mock account balance, local reconciliation history and local audit log. Provider changes, user suspension/reactivation, model/pricing edits, settings and feature-flag changes are likewise preview-only and confirmed where applicable. Preview data controls expose fixture, loading, empty and error states.
+
+Use the existing commands above from `website/` to typecheck, lint, test and build the admin and user dashboards. Keep `/dashboard` behavior and its independent mock store intact.
+
 ## Environment Variables
 
 See [`.env.example`](./.env.example). By default `NEXT_PUBLIC_DATA_MODE=mock` and no secrets or backend URLs are required.
