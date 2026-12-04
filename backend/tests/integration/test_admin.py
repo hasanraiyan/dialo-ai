@@ -26,6 +26,7 @@ from app.credits.wallet import CreditError
 from app.live.protocol import LIVE_UNITS
 from app.main import create_app
 from app.observability.models import TraceSpan
+from app.observability.service import record_backend_span
 from tests.live_fixtures import MODEL, seed_device, seed_model
 from tests.postgres_fixtures import alembic
 
@@ -406,3 +407,57 @@ async def test_concurrent_super_admin_role_changes_recheck_the_actor(control: Co
         api.patch(f"{ADMIN}/users/{first.id}/role", headers=second.headers, json=body),
     )
     assert sorted(response.status_code for response in responses) == [200, 403]
+
+
+async def test_trace_settlement_is_scoped_to_backend_spans_and_owner(control: Control) -> None:
+    request_id = await reserve(control)
+    trace_id, span_id, native_span_id, foreign_span_id = (uuid4() for _ in range(4))
+    now = datetime.now(UTC)
+    await control.credits.start(control.user.id, request_id)
+    usage = dict.fromkeys(LIVE_UNITS, 2)
+    charge = await control.credits.settle(control.user.id, request_id, usage)
+    assert charge is not None
+    for account, item in ((control.user, span_id), (control.admin, foreign_span_id)):
+        await record_backend_span(
+            control.credits.sessions,
+            account.id,
+            trace_id,
+            item,
+            None,
+            "live.inference",
+            now,
+            now + timedelta(seconds=1),
+            "ok",
+            MODEL,
+            "gemini",
+            None,
+            None,
+            30,
+            request_id,
+        )
+    native = await control.api.post(
+        "/api/v1/traces/ingest",
+        headers=control.user.headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(native_span_id),
+                    "name": "local diagnostics",
+                    "correlation_id": str(request_id),
+                }
+            ]
+        },
+    )
+    assert native.status_code == 200
+    detail = f"/api/v1/traces/{trace_id}"
+    response = await control.api.get(detail, headers=control.user.headers)
+    assert response.status_code == 200
+    spans = {span["span_id"]: span for span in response.json()["spans"]}
+    assert spans[str(span_id)]["verified_usage"] == usage
+    assert spans[str(span_id)]["charged_microcredits"] == str(charge)
+    assert spans[str(native_span_id)]["verified_usage"] is None
+    assert spans[str(native_span_id)]["charged_microcredits"] is None
+    foreign = await control.api.get(detail, headers=control.admin.headers)
+    assert foreign.status_code == 200
+    assert foreign.json()["spans"][0]["charged_microcredits"] is None

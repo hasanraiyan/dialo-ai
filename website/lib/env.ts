@@ -115,9 +115,16 @@ export function isDashboardPreviewEnabled(
     return false;
   }
 
-  if (raw.VERCEL_ENV !== undefined || raw.VERCEL === "1") {
-    return raw.VERCEL === "1" && raw.VERCEL_ENV === "preview";
-  }
-
   return raw.NODE_ENV === "development";
+}
+
+export function liveConfiguration(raw: Record<string, string | undefined>) {
+  const origin = raw.NEXT_PUBLIC_API_BASE_URL ?? "";
+  const googleClientId = raw.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "";
+  let url: URL | undefined;
+  try { url = new URL(origin); } catch { /* Report the configuration error below. */ }
+  if (!url || url.protocol !== "https:" || url.origin !== origin || !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(googleClientId)) {
+    throw new EnvValidationError(["Set an exact HTTPS NEXT_PUBLIC_API_BASE_URL origin and a Google web NEXT_PUBLIC_GOOGLE_CLIENT_ID."]);
+  }
+  return { origin, googleClientId };
 }

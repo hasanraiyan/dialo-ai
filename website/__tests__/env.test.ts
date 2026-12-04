@@ -51,9 +51,9 @@ describe("isDashboardPreviewEnabled", () => {
     expect(isDashboardPreviewEnabled({ ...optedIn, NODE_ENV: "test" })).toBe(false);
   });
 
-  it("permits opted-in Vercel Preview and blocks deployed production", () => {
+  it("blocks mocks in every production build", () => {
     const deployed = { ...optedIn, NODE_ENV: "production", VERCEL: "1" };
-    expect(isDashboardPreviewEnabled({ ...deployed, VERCEL_ENV: "preview" })).toBe(true);
+    expect(isDashboardPreviewEnabled({ ...deployed, VERCEL_ENV: "preview" })).toBe(false);
     for (const VERCEL_ENV of ["production", "development", undefined]) {
       expect(isDashboardPreviewEnabled({ ...deployed, VERCEL_ENV })).toBe(false);
     }

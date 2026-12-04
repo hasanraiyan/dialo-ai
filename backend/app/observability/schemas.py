@@ -203,6 +203,8 @@ class TraceSpanView(BaseModel):
     correlation_id: UUID | None
     partial: bool
     clock_skewed: bool
+    verified_usage: dict[str, int] | None = None
+    charged_microcredits: str | None = None
 
 
 class TraceView(BaseModel):

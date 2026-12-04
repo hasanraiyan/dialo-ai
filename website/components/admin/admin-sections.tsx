@@ -1,5 +1,6 @@
 "use client";
 
+import { MockWaterfall } from "@/components/dashboard/mock-waterfall";
 import * as React from "react";
 import Link from "next/link";
 import { ArrowRight, LockKeyhole, Plus, Search } from "lucide-react";
@@ -671,6 +672,7 @@ function TraceDirectory({ traces, providers, models }: {
   providers: AdminProvider[];
   models: AdminModel[];
 }) {
+  const [selection, setSelection] = React.useState<string>();
   const [search, setSearch] = React.useState("");
   const [provider, setProvider] = React.useState("all");
   const [status, setStatus] = React.useState("all");
@@ -686,7 +688,7 @@ function TraceDirectory({ traces, providers, models }: {
   );
   return (
     <div className="space-y-5">
-      <AdminPageHeading title="Request traces" description="Browse only synthetic request IDs, provider/model labels, outcomes, regions and timing. Trace detail is intentionally deferred to Phase 11E." />
+      <AdminPageHeading title="Request traces" description="Browse only synthetic request IDs, provider/model labels, outcomes, regions and timing. Inspect synthetic span timing and metadata." />
       <div className="flex flex-col gap-3 border border-border bg-muted/20 p-3 sm:flex-row sm:items-end">
         <SearchBox id="trace-search" label="Search trace metadata" value={search} onChange={(value) => { setSearch(value); setPage(1); }} placeholder="Trace ID, request ID or region" />
         <FilterSelect id="trace-provider" label="Provider" value={provider} onChange={(value) => { setProvider(value); setPage(1); }} options={[["all", "All providers"], ...providers.map((item) => [item.id, item.name] as [string, string])]} />
@@ -705,12 +707,12 @@ function TraceDirectory({ traces, providers, models }: {
                 <td className="px-3 py-3 text-xs tabular-nums">{trace.durationMs} ms</td>
                 <td className="px-3 py-3 text-xs">{trace.region}</td>
                 <td className="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{formatAdminTimestamp(trace.createdAt)}</td>
-                <td className="px-3 py-3"><Button type="button" size="sm" variant="outline" disabled title="Trace detail arrives in Phase 11E">Phase 11E</Button></td>
+                <td className="px-3 py-3"><Button type="button" size="sm" variant="outline" onClick={() => setSelection(trace.id)}>Inspect</Button></td>
               </tr>
             ))}
           </AdminTable>
           <AdminPagination page={page} setPage={setPage} pageCount={pageCount} itemCount={filtered.length} />
-          <p className="border-l-2 border-info bg-info/5 p-3 text-xs text-muted-foreground">Trace detail is not part of this phase. No request prompts, responses, messages, transcripts, or conversation history are present here.</p>
+          {selection && filtered.some((trace) => trace.id === selection) && <MockWaterfall key={selection} id={selection} diagnostic />}
         </div>
       )}
     </div>

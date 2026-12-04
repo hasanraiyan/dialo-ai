@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 
 export interface DashboardShellProps {
   areaLabel: string;
-  roleBadge: "User (Mock)" | "Admin (Mock)" | "Super Admin (Mock)";
+  roleBadge: "User (Mock)" | "Admin (Mock)" | "Super Admin (Mock)" | "User" | "Admin" | "Super Admin";
   navItems: ReadonlyArray<NavItem>;
   children: React.ReactNode;
 }
@@ -108,7 +108,7 @@ export function DashboardShell({
 }: DashboardShellProps) {
   const pathname = usePathname() ?? "";
   const [mobileOpen, setMobileOpen] = React.useState(false);
-  const isUserDashboard = roleBadge === "User (Mock)";
+  const isUserDashboard = pathname.startsWith("/dashboard");
   const AreaLabel = isUserDashboard ? "span" : "h1";
 
   return (
@@ -139,9 +139,9 @@ export function DashboardShell({
           </div>
           <SidebarNav navItems={navItems} pathname={pathname} />
         </div>
-        <p className="mt-5 border-t border-sidebar-border px-2 pt-4 text-xs text-muted-foreground">
-          {isUserDashboard ? "Preview changes reset on reload." : "Development mock shell. Not a production authorization boundary."}
-        </p>
+        {roleBadge.endsWith("(Mock)") && <p className="mt-5 border-t border-sidebar-border px-2 pt-4 text-xs text-muted-foreground">
+          Preview changes reset on reload.
+        </p>}
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -179,7 +179,7 @@ export function DashboardShell({
               {areaLabel}
             </AreaLabel>
             <Badge variant="secondary" className="hidden sm:inline-flex">
-              {isUserDashboard ? "Mock preview" : roleBadge}
+              {roleBadge === "User (Mock)" ? "Mock preview" : roleBadge}
             </Badge>
           </div>
           <ThemeToggle />

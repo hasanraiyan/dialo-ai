@@ -1,68 +1,58 @@
-# Dialo Cloud Website (`website/`)
+# Dialo Cloud website
 
-Dialo’s public Android and Cloud beta website, built with Next.js, TypeScript, Tailwind CSS v4, and shadcn/ui.
+Next.js serves the public site, the account dashboard at `/dashboard`, and the operations console at `/admin`. The dashboards use the FastAPI API under `/api/v1`.
 
-## Public pages
+## Website configuration
 
-The public site is prerendered and requires no backend configuration. It includes the overview at `/`, product features at `/features`, the Cloud and BYOK comparison at `/cloud`, download and preregistration status at `/download`, setup at `/docs`, draft legal pages at `/privacy` and `/terms`, and support at `/support`.
+Copy [`.env.example`](./.env.example) to `.env.local`. Use Node.js 24.15 or newer and the pnpm version from `package.json`.
 
-- Keep download and signup status in `app/(public)/download/page.tsx` until official destinations and beta availability are verified.
-- Have the owner review the privacy and terms drafts before launch. Confirm provider disclosures, retention and deletion details, and private support contact information.
-- The canonical origin in `app/layout.tsx` uses the website domain planned in `backend/PLAN.md`. Confirm domain ownership and HTTPS before deployment. Public pages share a generated social preview at `/opengraph-image`.
-- For a release smoke test, run `pnpm build` and `pnpm start`. Visit every public route and verify the preview image loads. On a narrow viewport, tab from the skip link into the navigation drawer, open it, follow a link, and confirm it closes. Repeat on desktop and check light, dark, and system theme selections.
+| Variable | Value |
+| --- | --- |
+| `NEXT_PUBLIC_DATA_MODE` | `api` for live dashboards and production builds. |
+| `NEXT_PUBLIC_API_BASE_URL` | Exact HTTPS API origin without a path or trailing slash. The production origin is `https://api.dialo.hasanraiyan.me`. |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Google OAuth web client ID ending in `.apps.googleusercontent.com`. This identifier is public. |
+| `NEXT_PUBLIC_APP_NAME` | Optional display name for the website configuration. |
+| `DIALO_ENABLE_DASHBOARD_PREVIEW` | Set to `true` with `NEXT_PUBLIC_DATA_MODE=mock` for a local `next dev` fixture preview. |
 
-## Scope & Implementation Boundaries
+Production builds, including deployment previews, require live configuration. Local mock mode exercises both dashboards, including an explicit synthetic consent state in admin trace details.
 
-- **Included in Phase 11A:**
-  - Design tokens, typography, spacing, and `light` / `dark` / `system` themes (`components/providers/theme-provider.tsx`, `components/theme-toggle.tsx`).
-  - Responsive public (`/`), user dashboard (`/dashboard`), and admin console (`/admin`) layout shells (`components/shells/`).
-  - Accessible form, table, confirmation dialog, and `loading` / `empty` / `error` / `disabled` state components (`components/patterns/`).
-  - Typed service interfaces and deterministic mock fixtures (`lib/services/`).
-  - Environment validation (`lib/env.ts`, `.env.example`).
-- **Explicitly excluded in Phase 11A:**
-  - Live backend API calls, production secrets, real Google Sign-In, web AI chat/playground, or payment/billing UI.
-  - Mock role badges (`User (Mock)`, `Admin (Mock)`) are development previews only and not a production authorization mechanism.
+## Google Sign-In and local development
 
-## Commands
+1. Create an OAuth client of type **Web application** in the Google Cloud project used for the Android identity integration, or in a dedicated integration project for testing. Add the exact website origin to the client's **Authorized JavaScript origins** and configure the consent screen and test users as needed. Google Identity Services uses a browser popup callback with a Dialo nonce.
+2. Configure `DIALO_AUTH__GOOGLE_WEB_CLIENT_IDS` and `DIALO_AUTH__BROWSER_ORIGINS` as JSON lists with the client ID and exact website origin. Keep the existing Android audiences and client IDs configured separately. The backend maps both clients to the normalized Google issuer and subject. See the [backend auth configuration](../backend/docs/authentication.md) for JWT issuer, audience, Ed25519 signing key, and stable identity digest key.
+3. Start disposable PostgreSQL and migrate it using the [backend setup instructions](../backend/README.md). Serve the backend and website over trusted HTTPS on the same site, for example two origins under a local development domain with trusted certificates and a local TLS proxy. Configure the website with the browser-reachable API origin. A generic cross-site Vercel preview cannot use the API's SameSite=Strict refresh cookie.
+4. Run `pnpm install --frozen-lockfile` and `pnpm dev` from this directory. Open the HTTPS website at `/dashboard`. For admin checks, use a test account provisioned with the appropriate backend role.
 
-Use Node.js 24 LTS (24.15 or later) and the `pnpm@12.15.0` version in `package.json`. Run from `website/` or use `pnpm --dir website <script>` from the repo root. If an older Corepack expects `pnpm.cjs`, use the matching standalone pnpm release.
+The browser sends credentials only when FastAPI sets, rotates or clears the host-only refresh cookie. Web Locks coordinate refresh across tabs and access JWTs stay in memory. A lost rotation response requires signing in again. Keep backend signing keys, digest keys, database credentials, and provider keys in backend-only untracked configuration. The website uses no Google client secret.
 
-```bash
-pnpm install --frozen-lockfile
-pnpm dev
-pnpm lint
-pnpm typecheck
-pnpm exec tsc --noEmit
-pnpm test
-pnpm build
-```
+History and diagnostic consent are independent. Users can inspect their trace metadata and erase their own records. Operators use an account ID and reason to search or inspect trace metadata, and make a separate reasoned request for redacted diagnostic text. Verified usage and charged credits come from a matching settled request for the trace owner.
 
-## Phase 11C user dashboard preview
+## Testing
 
-Set `DIALO_ENABLE_DASHBOARD_PREVIEW=true` in `website/.env.local` before starting the development server and visit `/dashboard`. The server requires mock data mode and either local Next.js development or a Vercel Preview deployment. A production build served locally and a Vercel production deployment show the unavailable page even if the flag is set. An explicit `NEXT_PUBLIC_APP_ENV=production` also disables the preview.
+From `website/`, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. For a production check, configure live mode and run `pnpm build`. Verify that a production build in mock mode fails.
 
-The dashboard links to Credits, AI Models, Usage, Transactions, Conversations, Sessions, Profile, Preferences, and Account. Open Traces for Phase 11E metadata placeholders and Sign-in for the Google button preview. The Google control is disabled until the integration phase. The preview never creates authentication state or contacts a Dialo backend.
+The browser suite starts a production Next.js build and a loopback-only FastAPI test process against migrated disposable PostgreSQL. The test server uses signed test identity proofs through the normal backend Google verifier. The browser substitutes the Google button callback only in its test context.
 
-The dashboard provider creates one `createMockServices()` instance per mounted tab. Route navigation preserves preference changes, conversation deletions, and secondary-session revocations. Reloading or opening a new tab starts with the original deterministic fixtures. The **Preview data** control switches between representative fixtures and loading, empty, and error scenarios. Use **Try again** to return to the fixtures while keeping changes made in that tab.
+1. Start the `postgres-test` Compose service in `backend/` with a generated disposable password. Export `DIALO_TEST_DATABASE_URL` for the loopback `dialo_test` database and `DIALO_E2E_PYTHON` pointing at the backend virtual environment's Python. Run backend Ruff, mypy, and `DIALO_REQUIRE_POSTGRES_TESTS=1 python -m pytest` in that environment. Run the suites sequentially because backend tests exercise migrations.
+2. Generate temporary test TLS files and point `DIALO_E2E_CERT` and `DIALO_E2E_KEY` to their absolute paths. For example, run this in a temporary directory.
 
-- The starter grant is 1,000 Dialo Credits. The sample ledger has 136 consumed, 24 reserved, and 840 available. Reserved credits are held separately from spendable credits. Transaction balances include funds still reserved for pending work. Model pricing and request usage use synthetic rates and UTC timestamps.
-- Cloud history and trace-content consent start off and can change independently. The history service hides conversation titles and messages until the user opts in. Turning it off hides the preview records again. Trace placeholders show synthetic request metadata only.
-- Conversation removal and secondary-session revocation require confirmation and change only the mounted fixture store. Account deletion is a confirmation rehearsal. It leaves the mock account and sessions intact.
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+     -subj /CN=app.dialo.localhost \
+     -addext 'subjectAltName=DNS:app.dialo.localhost,DNS:api.dialo.localhost,IP:127.0.0.1' \
+     -keyout key.pem -out cert.pem
+   export DIALO_E2E_KEY="$PWD/key.pem" DIALO_E2E_CERT="$PWD/cert.pem"
+   ```
 
-Live Google Sign-In, authenticated APIs, production account changes, and trace detail belong to the later website integration phases.
+3. Run the following from `website/`. To use an installed Chromium, set `DIALO_E2E_CHROMIUM` to its executable path.
 
-## Phase 11D admin dashboard preview
+   ```bash
+   export NEXT_PUBLIC_DATA_MODE=api
+   export NEXT_PUBLIC_API_BASE_URL=https://api.dialo.localhost:3444
+   export NEXT_PUBLIC_GOOGLE_CLIENT_ID=dialo-web.apps.googleusercontent.com
+   pnpm exec playwright install chromium
+   pnpm build
+   pnpm test:e2e
+   ```
 
-The `/admin` route hierarchy is a local-only operator rehearsal: `/admin/users`, `/admin/providers`, `/admin/models`, `/admin/pricing`, `/admin/credits`, `/admin/usage`, `/admin/traces`, `/admin/settings`, and `/admin/audit`. It uses a separate typed `createMockAdminService()` store and deterministic fixtures under `components/admin/` and `lib/admin-mock.ts`. State is isolated to the mounted admin preview and resets on reload; it does not call an API or persist between tabs.
-
-Admin and Super Admin labels, and the **Development mock role preview** selector, are presentation-only. They do not authenticate anyone or claim to implement authorization. Feature-flag controls are visibly Super Admin-only in the preview, disabled while the Admin mock role is selected, and also rejected by the mock service for that role. The production preview is fail-closed by the same `isDashboardPreviewEnabled` gate used by `/dashboard`; `/admin` never broadens the dashboard gate. Set `DIALO_ENABLE_DASHBOARD_PREVIEW=true` with `NEXT_PUBLIC_DATA_MODE=mock` in local development to preview either route.
-
-All records are synthetic. Provider pages expose only non-secret reference labels (for example `provider.openai.api-key`), never keys, credential payloads or secret-manager access. Trace rows contain safe mock IDs, provider/model labels, outcome, duration, region and timestamp only; trace detail is deferred to Phase 11E. Real backend integration and authentication/authorization are deferred to Phase 11F.
-
-Credit grants and deductions require a positive, bounded amount and a meaningful reason (at least 10 non-whitespace characters). The UI validates before showing an accessible confirmation; the service validates again and does not mutate state on invalid input. A confirmed adjustment changes only the selected mock account balance, local reconciliation history and local audit log. Provider changes, user suspension/reactivation, model/pricing edits, settings and feature-flag changes are likewise preview-only and confirmed where applicable. Preview data controls expose fixture, loading, empty and error states.
-
-Use the existing commands above from `website/` to typecheck, lint, test and build the admin and user dashboards. Keep `/dashboard` behavior and its independent mock store intact.
-
-## Environment Variables
-
-See [`.env.example`](./.env.example). By default `NEXT_PUBLIC_DATA_MODE=mock` and no secrets or backend URLs are required.
+For a real Google smoke test, use the actual web client configuration and a dedicated account on trusted test HTTPS. Sign in with Google, check profile and wallet, reload in two tabs, revoke a secondary session, and sign out. Verify a native Android-channel login for the same Google account returns the same Dialo user ID, credit balance, and role. Use a disposable account for fresh-proof deletion. See the [authentication contract](../backend/docs/authentication.md) for the native exchange and release checks.

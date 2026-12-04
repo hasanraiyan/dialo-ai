@@ -15,6 +15,7 @@ from app.auth.types import AccountStatus, InvalidCredential
 from app.control.audit import audit
 from app.control.models import RuntimeConfig
 from app.core.identifiers import new_uuid7
+from app.credits.models import Reservation
 from app.observability.models import (
     Conversation,
     ConversationMessage,
@@ -452,6 +453,28 @@ async def get_trace(
         visited.update(path)
     first_start = next((span.started_at for span in spans if span.started_at is not None), None)
     views = [_span_view(span, parents[span.id], first_start) for span in spans]
+    correlations = {
+        span.correlation_id
+        for span in spans
+        if span.source == "backend" and span.correlation_id is not None
+    }
+    if correlations:
+        settlements = await db.scalars(
+            select(Reservation).where(
+                Reservation.user_id == user_id,
+                Reservation.id.in_(correlations),
+                Reservation.state == "settled",
+                Reservation.charged.is_not(None),
+            )
+        )
+        settled = {item.id: item for item in settlements}
+        for view in views:
+            if view.source != "backend" or view.correlation_id is None:
+                continue
+            item = settled.get(view.correlation_id)
+            if item is not None:
+                view.verified_usage = item.usage
+                view.charged_microcredits = str(item.charged)
     return TraceView(
         trace_id=trace_id,
         partial=any(span.partial for span in views),

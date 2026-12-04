@@ -19,7 +19,7 @@ Paths below are relative to `/api/v1/admin`. Super Admins have the Admin permiss
 | GET `/models`, GET `/models/{model_id}` | Admin | Catalogue with disabled models, capabilities, limits, and provider identifiers |
 | PUT, DELETE `/models/{model_id}` | Admin | PUT takes `{provider_id, config, reason}`. DELETE takes `{reason}` and disables the model |
 | GET, POST `/models/{model_id}/pricing` | Admin | List historical versions or publish with `{pricing: {rates}, reason}`. Publish an initial price before enabling a new model |
-| GET, POST `/users/{user_id}/credits` | Admin | Read ledger entries or adjust with `{amount_microcredits, expires_at?, reason}`. Use a negative amount to deduct |
+| GET, POST `/users/{user_id}/credits` | Admin | Read ledger entries or adjust with `{amount_microcredits, expires_at?, reason}`. Send a JSON integer or an exact decimal integer string. Use a negative amount to deduct |
 | GET `/spend` | Admin | Persisted global and provider spend and holds with their current effective caps |
 | GET `/usage` | Admin | Filter by `provider_id`, `model_id`, `request_id`, `user_id`, or `status`. Results include verified units and actual provider cost when available |
 | POST `/usage/{request_id}/reconcile` | Admin | `{usage, reason}` with complete verified cumulative usage. Settlement uses pinned pricing. An identical retry returns the existing charge |
@@ -38,7 +38,7 @@ An Admin can suspend, reactivate, adjust credits for, or reconcile usage for reg
 
 - Flag names are `chat`, `live`, `images`, `history`, and `tracing`. All default to enabled. History and tracing still apply user consent independently.
 - Quotas are per-user, per-model and per-capability requests per minute. Provider and global caps are USD decimals and use the existing distributed budget accounting. A zero cap blocks spend.
-- `starter` contains `amount_microcredits` and nullable `expiry_days`. Changes apply to future one-time registration grants. History and trace retention use days. Shortening retention clamps existing expiry timestamps. Increasing retention only affects future records.
+- `starter` contains `amount_microcredits` and nullable `expiry_days`. Changes apply to future one-time registration grants. A starter write accepts an integer or an exact decimal integer string. The settings response exposes `amount_microcredits_exact` for browser clients. History and trace retention use days. Shortening retention clamps existing expiry timestamps. Increasing retention only affects future records.
 - `live_session_seconds` is bounded to 1–480 seconds, with tighter model limits applied. Settings and flags share a version. On a stale write, fetch the current version, review the current values, and resubmit.
 
 The admin API returns `401` for invalid sessions, `403` for disallowed operations, `404` for missing resources or inaccessible trace content, `409` for state or version conflicts, and `422` for invalid input. Managed chat and image APIs also return the `feature_disabled` error when their corresponding flag is off. Live uses close code 4403 for disabled features.

@@ -1,5 +1,6 @@
 "use client";
 
+import { MockWaterfall } from "./mock-waterfall";
 import { useRef, useState, type Ref } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Cloud, Fingerprint, LogIn, Monitor, Shield, Trash2 } from "lucide-react";
@@ -303,13 +304,14 @@ export function AccountView() {
 }
 
 export function TracesView() {
+  const [selection, setSelection] = useState<string>();
   const query = useDashboardQuery(loadTraces);
   return (
     <>
-      <DashboardHeading title="Traces" description="Preview example request metadata. Trace details arrive in Phase 11E." actions={
+      <DashboardHeading title="Traces" description="Preview example request metadata. Inspect synthetic span timing and metadata." actions={
         <Link href="/dashboard/preferences" className={cn(buttonVariants({ variant: "outline" }), "rounded-md")}>Privacy preferences</Link>
       } />
-      <DashboardState query={query} label="trace preview" emptyTitle="No trace placeholders" emptyDescription="Example request metadata appears here when fixtures are available.">
+      <DashboardState query={query} label="trace preview" emptyTitle="No trace fixtures" emptyDescription="Example request metadata appears here when fixtures are available.">
         {(traces) => (
           <ul className="divide-y divide-border rounded-xl border border-border bg-card">
             {traces.map((trace) => (
@@ -318,12 +320,13 @@ export function TracesView() {
                   <h2 className="text-sm font-medium">{trace.label}</h2>
                   <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground"><code>{trace.requestId}</code><time dateTime={trace.createdAt}>{formatTimestamp(trace.createdAt)}</time></p>
                 </div>
-                <Badge variant="outline" className="rounded-md">Metadata preview</Badge>
+                <Button variant="outline" onClick={() => setSelection(trace.id)}>Inspect</Button>
               </li>
             ))}
           </ul>
         )}
       </DashboardState>
+      {selection && query.status === "ready" && query.data.some((trace) => trace.id === selection) && <MockWaterfall id={selection} />}
     </>
   );
 }

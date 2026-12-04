@@ -1,9 +1,11 @@
-import { ConversationView } from "@/components/dashboard/history-views";
+import { LiveConversation } from "@/components/live/user";
+import { dashboardMode } from "../../_preview";
 
-import { requireDashboardPreview } from "../../_preview";
-
-export default async function DashboardConversationPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireDashboardPreview();
+export default async function DashboardConversationPage({ params }: PageProps<"/dashboard/conversations/[id]">) {
   const { id } = await params;
-  return <ConversationView id={id} />;
+  if ((await dashboardMode()).kind === "mock" && process.env.NODE_ENV === "development") {
+    const { ConversationView } = await import("@/components/dashboard/history-views");
+    return <ConversationView id={id} />;
+  }
+  return <LiveConversation id={id} />;
 }
