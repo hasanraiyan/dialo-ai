@@ -13,7 +13,6 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import Message, Scope
@@ -23,13 +22,11 @@ from app.auth.models import DeviceSession, User
 from app.auth.service import Principal
 from app.auth.settings import AuthSettings
 from app.auth.types import Client
-from app.catalogue.adapters import GeminiAdapter, OpenAIAdapter
 from app.catalogue.schemas import (
     Capability,
     ModelConfig,
     Price,
     PricingInput,
-    ProviderConfig,
     RequestLimits,
     UsageUnit,
 )
@@ -44,6 +41,7 @@ from app.main import create_app
 from app.observability import service as observability
 from app.observability.models import TraceContent, TraceSpan
 from tests.auth_fixtures import WEB_HEADERS, GoogleAuthority
+from tests.live_fixtures import seed_provider
 from tests.postgres_fixtures import alembic
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
@@ -149,7 +147,7 @@ class Upstream:
                 headers={"Content-Type": "text/event-stream", "X-Request-ID": "mock-upstream-id"},
             )
         body = json.loads(request.content)
-        if request.url.host == "api.openai.com":
+        if request.url.host == "openai.example.test":
             assert request.headers["authorization"] == "Bearer test-openai-key"
             assert body["messages"][1]["content"][1]["image_url"]["url"] == IMAGE
             assert body["tools"][0]["function"]["name"] == "local_lookup"
@@ -228,7 +226,7 @@ class Upstream:
                     "[DONE]",
                 ]
             )
-        assert request.url.host == "generativelanguage.googleapis.com"
+        assert request.url.host == "gemini.example.test"
         assert request.headers["x-goog-api-key"] == "test-gemini-key"
         assert body["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "image/png"
         declaration = body["tools"][0]["functionDeclarations"][0]
@@ -328,8 +326,6 @@ async def gateway(
     config = schema.model_copy(
         update={
             "auth": auth_settings,
-            "openai_api_key": SecretStr("test-openai-key"),
-            "gemini_api_key": SecretStr("test-gemini-key"),
             "credits": CreditSettings(
                 starter_microcredits=10_000_000,
                 global_cap_usd=Decimal(10),
@@ -339,9 +335,12 @@ async def gateway(
     )
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(google.fetch)) as google_http,
-        httpx.AsyncClient(transport=httpx.MockTransport(upstream.handle)) as provider_http,
     ):
-        app = create_app(config, identity_verifier=GoogleVerifier(auth_settings, google_http))
+        app = create_app(
+            config,
+            identity_verifier=GoogleVerifier(auth_settings, google_http),
+            provider_transport=httpx.MockTransport(upstream.handle),
+        )
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -349,13 +348,6 @@ async def gateway(
             ) as client,
         ):
             credits = app.state.credits
-            catalogue = credits.catalogue
-            catalogue.adapters.update(
-                {
-                    "openai": OpenAIAdapter(provider_http, config.provider_settings()),
-                    "gemini": GeminiAdapter(provider_http, config.provider_settings()),
-                }
-            )
             yield App(app, client, upstream, credits, google)
 
 
@@ -375,11 +367,12 @@ async def seed(
         capabilities=frozenset(
             {
                 Capability.CHAT,
+                Capability.CHAT_STREAMING,
                 Capability.CHAT_TOOLS,
                 Capability.CHAT_IMAGE_INPUT,
             }
             if features
-            else {Capability.CHAT}
+            else {Capability.CHAT, Capability.CHAT_STREAMING}
         ),
         limits=RequestLimits(
             max_output_tokens=100,
@@ -389,16 +382,16 @@ async def seed(
         ),
     )
     async with app.credits.sessions.begin() as db:
-        await admin.configure_provider(
+        await seed_provider(
             db,
+            app.credits.catalogue,
             actor,
             adapter,
-            ProviderConfig(
-                adapter=adapter,
-                display_name=adapter,
-                secret_ref=f"env:{adapter}",
-                enabled=True,
-            ),
+            adapter,
+            f"test-{adapter}-key",
+            "https://openai.example.test/v1"
+            if adapter == "openai"
+            else "https://gemini.example.test/v1beta",
         )
         await admin.configure_model(db, actor, model_id, adapter, model)
         await admin.publish_pricing(
@@ -414,7 +407,11 @@ async def seed(
         )
         if enabled:
             await admin.configure_model(
-                db, actor, model_id, adapter, model.model_copy(update={"enabled": True})
+                db,
+                actor,
+                model_id,
+                adapter,
+                model.model_copy(update={"enabled": True, "published": True}),
             )
 
 

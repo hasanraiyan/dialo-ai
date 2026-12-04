@@ -8,14 +8,16 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic import SecretStr
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.api import admin as admin_api
 from app.auth.models import User
 from app.auth.settings import AuthSettings
+from app.auth.types import Client
+from app.catalogue.models import ProviderCredential
 from app.catalogue.schemas import Capability
+from app.catalogue.secrets import CredentialUnavailable
 from app.control.models import AuditEvent
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
@@ -81,7 +83,6 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
     settings = schema.model_copy(
         update={
             "auth": auth_settings,
-            "gemini_api_key": SecretStr("live-mock-key"),
             "credits": CreditSettings(
                 starter_microcredits=10_000_000,
                 global_cap_usd=Decimal("10"),
@@ -339,11 +340,15 @@ async def test_catalogue_and_starter_policy(control: Control, auth_settings: Aut
     api, admin, super_admin = control.api, control.admin, control.super_admin
     provider = f"{ADMIN}/providers/gemini"
     config = {"adapter": "gemini", "display_name": "Gemini", "enabled": True}
-    body = {"reason": "verify reference", "config": config | {"secret_ref": "env:gemini"}}
+    config |= {
+        "base_url": "https://gemini.example.test/v1beta",
+        "live_url": "wss://gemini.example.test/ws/gemini-live",
+    }
+    body = {"reason": "verify endpoint", "config": config}
     assert (await api.put(provider, headers=admin.headers, json=body)).status_code == 403
-    invalid = body | {"config": config | {"secret_ref": "https://private.example"}}
+    invalid = body | {"config": config | {"base_url": "https://127.0.0.1"}}
     denied = await api.put(provider, headers=super_admin.headers, json=invalid)
-    assert denied.status_code == 422 and "private.example" not in denied.text
+    assert denied.status_code == 422 and "127.0.0.1" not in denied.text
     assert (await api.put(provider, headers=super_admin.headers, json=body)).status_code == 200
     assert "secret_ref" not in (await api.get(f"{ADMIN}/providers", headers=admin.headers)).text
 
@@ -355,7 +360,7 @@ async def test_catalogue_and_starter_policy(control: Control, auth_settings: Aut
             "upstream_id": "gemini-chat-test",
             "display_name": "Chat Test",
             "capabilities": ["chat"],
-            "limits": {"max_output_tokens": 50},
+            "limits": {"max_input_tokens": 512, "max_output_tokens": 50},
         },
     }
     response = await api.put(model, headers=admin.headers, json=payload)
@@ -393,8 +398,8 @@ async def test_catalogue_and_starter_policy(control: Control, auth_settings: Aut
     records = await api.get(
         f"{ADMIN}/audit", params={"actor_id": str(super_admin.id)}, headers=super_admin.headers
     )
-    assert "env:gemini" not in records.text
-    assert "private.example" not in records.text
+    assert "secret_ref" not in records.text
+    assert "127.0.0.1" not in records.text
 
 
 async def test_concurrent_super_admin_role_changes_recheck_the_actor(control: Control) -> None:
@@ -461,3 +466,147 @@ async def test_trace_settlement_is_scoped_to_backend_spans_and_owner(control: Co
     foreign = await control.api.get(detail, headers=control.admin.headers)
     assert foreign.status_code == 200
     assert foreign.json()["spans"][0]["charged_microcredits"] is None
+
+
+async def test_runtime_provider_instances_and_credential_failure_paths(
+    control: Control,
+    auth_settings: AuthSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, credits = control.api, control.credits
+    browser_id, _, browser_token = await seed_device(credits, auth_settings, Client.WEB)
+    async with credits.sessions.begin() as db:
+        await db.execute(update(User).where(User.id == browser_id).values(role="super_admin"))
+    auth = {"Authorization": f"Bearer {browser_token}"}
+    browser = auth | {"Origin": auth_settings.browser_origins[0], "X-Dialo-CSRF": "1"}
+    catalogue = credits.catalogue
+    routes = {}
+
+    for instance in ("alpha", "beta", "compat-alpha", "compat-beta"):
+        compatible = instance.startswith("compat-")
+        adapter = "openai-compatible" if compatible else "gemini"
+        version = "v1" if compatible else "v1beta"
+        path = f"{ADMIN}/providers/{adapter}-{instance}"
+        body = {
+            "reason": "Set up isolated fixture provider",
+            "config": {
+                "adapter": adapter,
+                "display_name": instance.title(),
+                "base_url": f"https://{instance}.example.test/prefix/{version}/",
+            },
+        }
+        assert (await api.put(path, headers=auth, json=body)).status_code == 403
+        row = await api.put(path, headers=browser, json=body)
+        assert row.status_code == 200, row.text
+        assert row.json()["enabled"] is False
+        assert row.json()["base_url"] == f"https://{instance}.example.test/prefix/{version}"
+        key = f"not-a-real-{instance}-fixture-key"
+        config = {"reason": f"Add {key}", "key": key, "label": "First", "priority": 10}
+        if instance == "alpha":
+            with monkeypatch.context() as patch:
+
+                async def failed(*args: object) -> str:
+                    raise CredentialUnavailable()
+
+                patch.setattr(catalogue.secrets, "create", failed)
+                rejected = await api.post(path + "/credentials", headers=browser, json=config)
+                assert rejected.status_code == 503 and key not in rejected.text
+            assert (await api.get(path + "/credentials", headers=browser)).json() == []
+        assert (
+            await api.post(path + "/credentials", headers=control.admin.headers, json=config)
+        ).status_code == 403
+        created = await api.post(path + "/credentials", headers=browser, json=config)
+        assert created.status_code == 201, created.text
+        assert key not in created.text and "secret_ref" not in created.text
+        config["reason"] = "Add backup credential"
+        config["label"] = "Second"
+        config["priority"] = 20
+        config["key"] = f"secondary-{key}"
+        backup = await api.post(path + "/credentials", headers=browser, json=config)
+        assert backup.status_code == 201
+        denied = await api.put(
+            path,
+            headers=browser,
+            json=body | {"config": body["config"] | {"base_url": "https://changed.example.test"}},
+        )
+        assert denied.status_code == 422
+        routes[instance] = (path, key, created.json()["id"])
+
+    observed = []
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        instance = request.url.host.split(".")[0]
+        if instance.startswith("compat-"):
+            assert request.url.path == "/prefix/v1/models"
+            observed.append((instance, request.headers["Authorization"].removeprefix("Bearer ")))
+            return httpx.Response(200, json={"data": [{"id": "shared-model"}]})
+        observed.append((instance, request.headers.get("x-goog-api-key")))
+        assert request.url.path == "/prefix/v1beta/models"
+        return httpx.Response(200, json={"models": [{"name": "models/shared-model"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        monkeypatch.setattr(catalogue, "http", http)
+        replies = await asyncio.gather(
+            *(
+                api.post(path + "/discover", headers=control.admin.headers, json={})
+                for path, _, _ in routes.values()
+            )
+        )
+        assert all(reply.status_code == 200 for reply in replies)
+        assert all(reply.json()["models"][0]["upstream_id"] == "shared-model" for reply in replies)
+        assert set(observed) == {(name, key) for name, (_, key, _) in routes.items()}
+
+        for instance, (provider_path, _, _) in routes.items():
+            draft = {
+                "reason": "Import the shared upstream model",
+                "models": [
+                    {
+                        "id": f"{instance}-shared",
+                        "upstream_id": "shared-model",
+                        "display_name": "Shared",
+                    }
+                ],
+            }
+            imported = await api.post(provider_path + "/import", headers=browser, json=draft)
+            assert imported.status_code == 201
+            assert imported.json()[0]["published"] is False
+            assert imported.json()[0]["capabilities"] == []
+            assert (
+                await api.post(provider_path + "/import", headers=browser, json=draft)
+            ).json() == []
+            assert (await api.get(f"/api/v1/models/{instance}-shared")).status_code == 404
+
+        path, original, identifier = routes["alpha"]
+        rotates_to = "rotated-fake-key"
+        rotated = await api.post(
+            path + f"/credentials/{identifier}/rotate",
+            headers=browser,
+            json={"reason": f"Rotate {rotates_to}", "key": rotates_to},
+        )
+        assert rotated.status_code == 200 and rotates_to not in rotated.text
+        tested = await api.post(path + "/test-connection", headers=control.admin.headers)
+        assert tested.json() == {"status": "ok", "count": 1}
+        assert observed[-1] == ("alpha", rotates_to)
+
+        target = path + f"/credentials/{identifier}"
+        disabled = await api.patch(
+            target, headers=browser, json={"reason": "Disable", "enabled": False}
+        )
+        assert disabled.status_code == 200 and not disabled.json()["enabled"]
+        assert (
+            await api.post(path + "/test-connection", headers=control.admin.headers)
+        ).status_code == 200
+        assert observed[-1] == ("alpha", f"secondary-{original}")
+        revoked = await api.request("DELETE", target, headers=browser, json={"reason": "Revoke"})
+        assert revoked.json()["revoked"] and not revoked.json()["cleanup_pending"]
+
+    async with credits.sessions() as db:
+        row = await db.get(ProviderCredential, UUID(identifier))
+        assert row is not None and row.secret_ref is None and row.retired_refs == []
+    audit = await api.get(f"{ADMIN}/audit", headers=browser)
+    assert audit.status_code == 200
+    assert all(
+        value in audit.text
+        for value in ("credential.create", "credential.rotate", "credential.revoke")
+    )
+    assert all(key not in audit.text for key in (original, f"secondary-{original}", rotates_to))

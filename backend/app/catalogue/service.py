@@ -1,15 +1,33 @@
+import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from re import fullmatch
+from uuid import UUID
 
-from pydantic import TypeAdapter
-from sqlalchemy import Select, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+import httpx
+from pydantic import SecretStr, TypeAdapter
+from sqlalchemy import Select, exists, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.auth.service import Principal
 from app.auth.types import Role
-from app.catalogue.adapters import Adapter, ChatEvent, ChatRequest, ProviderError
-from app.catalogue.models import Model, PricingVersion, Provider
+from app.catalogue.adapters import (
+    Adapter,
+    ChatEvent,
+    ChatRequest,
+    GeminiAdapter,
+    HTTPChatAdapter,
+    OpenAIAdapter,
+    OpenAICompatibleAdapter,
+    ProviderError,
+)
+from app.catalogue.models import Model, PricingVersion, Provider, ProviderCredential
 from app.catalogue.schemas import (
+    GEMINI_MODEL_PATTERN,
     Capability,
     ModelConfig,
     PricingInput,
@@ -20,29 +38,155 @@ from app.catalogue.schemas import (
     RequestLimits,
     UsageUnit,
 )
-from app.catalogue.secrets import Credentials
+from app.catalogue.secrets import CredentialUnavailable, SecretStore
+from app.credits.models import RateWindow
 
+PROTOCOLS: dict[str, type[HTTPChatAdapter]] = {
+    "openai": OpenAIAdapter,
+    "openai-compatible": OpenAICompatibleAdapter,
+    "gemini": GeminiAdapter,
+}
 _CHAT_RATES = {UsageUnit.INPUT_TOKEN, UsageUnit.OUTPUT_TOKEN}
-
+_IMAGE_RATES = {UsageUnit.INPUT_TOKEN, UsageUnit.IMAGE_INPUT_TOKEN, UsageUnit.IMAGE_OUTPUT_TOKEN}
+_LIVE_RATES = _CHAT_RATES | {UsageUnit.AUDIO_INPUT_TOKEN, UsageUnit.AUDIO_OUTPUT_TOKEN}
 _ID = TypeAdapter(PublicID)
-_operators = {Role.ADMIN, Role.SUPER_ADMIN}
+_OPERATORS = {Role.ADMIN, Role.SUPER_ADMIN}
 
 
 class ModelUnavailable(Exception):
     pass
 
 
+@dataclass(frozen=True, repr=False)
+class SelectedCredential:
+    id: UUID
+    reference: str
+    key: SecretStr
+
+    async def report_failure(self, sessions: async_sessionmaker[AsyncSession], code: str) -> None:
+        seconds = {"rate_limited": 60, "credential_rejected": 300}.get(code)
+        if seconds is None:
+            return
+        try:
+            async with sessions.begin() as db:
+                await db.execute(
+                    update(ProviderCredential)
+                    .where(
+                        ProviderCredential.id == self.id,
+                        ProviderCredential.secret_ref == self.reference,
+                    )
+                    .values(cooldown_until=datetime.now(UTC) + timedelta(seconds=seconds))
+                )
+        except (SQLAlchemyError, OSError, TimeoutError):
+            # Health metadata is advisory. Accounting must still run.
+            return
+
+
+@dataclass(frozen=True)
+class RoutingSnapshot:
+    provider_id: str
+    base_url: str | None
+    live_url: str | None
+    capabilities: tuple[str, ...]
+    limits: tuple[tuple[str, int | None], ...]
+    price_id: UUID
+
+    @classmethod
+    def capture(cls, model: Model, provider: Provider, price: PricingVersion) -> "RoutingSnapshot":
+        return cls(
+            provider.id,
+            provider.base_url,
+            provider.live_url,
+            tuple(model.capabilities),
+            tuple(sorted(model.limits.items())),
+            price.id,
+        )
+
+
+def validate_availability(capabilities: set[str], limits: RequestLimits, rates: set[str]) -> None:
+    required: set[UsageUnit] = set()
+    if not capabilities or limits.max_output_tokens is None:
+        raise ValueError("Available models require a capability and an output limit.")
+    if Capability.CHAT in capabilities:
+        required |= _CHAT_RATES
+        if limits.max_input_tokens is None:
+            raise ValueError("Chat models require an input limit.")
+    if Capability.IMAGE in capabilities:
+        required |= _IMAGE_RATES
+    if Capability.IMAGE_EDIT in capabilities and limits.image_input_token_ceiling is None:
+        raise ValueError("Image editing requires an image input token ceiling.")
+    if Capability.LIVE in capabilities:
+        required |= _LIVE_RATES
+        if limits.max_input_tokens is None:
+            raise ValueError("Live models require an input limit.")
+    if not required.issubset(rates):
+        raise ValueError("Pricing is missing required usage units.")
+
+
 class Catalogue:
-    def __init__(self, adapters: Mapping[str, Adapter], credentials: Credentials) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        secrets: SecretStore,
+        adapters: Mapping[str, type[HTTPChatAdapter]] = PROTOCOLS,
+    ) -> None:
         self.adapters = dict(adapters)
-        self.credentials = credentials
+        self.http = http
+        self.secrets = secrets
 
-    def validate_provider(self, config: ProviderConfig) -> None:
-        if config.adapter not in self.adapters:
-            raise ValueError("Unknown provider adapter.")
-        self.credentials.validate(config.adapter, config.secret_ref)
+    def adapter(self, provider: Provider) -> Adapter:
+        if provider.base_url is None:
+            raise ModelUnavailable()
+        return self.adapters[provider.adapter](self.http, provider.base_url)
 
-    def _query(self) -> Select[tuple[Model, Provider, PricingVersion]]:
+    @staticmethod
+    def eligible(
+        provider_id: str | InstrumentedAttribute[str],
+        revision: int | InstrumentedAttribute[int],
+    ) -> Select[tuple[ProviderCredential]]:
+        return select(ProviderCredential).where(
+            ProviderCredential.provider_id == provider_id,
+            ProviderCredential.endpoint_revision == revision,
+            ProviderCredential.enabled.is_(True),
+            ProviderCredential.secret_ref.is_not(None),
+            or_(
+                ProviderCredential.cooldown_until.is_(None),
+                ProviderCredential.cooldown_until <= func.clock_timestamp(),
+            ),
+        )
+
+    async def credential(
+        self, db: AsyncSession, provider: Provider, *, check_quota: bool = True
+    ) -> SelectedCredential:
+        eligible = self.eligible(provider.id, provider.endpoint_revision)
+        if check_quota:
+            expiry = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
+            consumed = exists(
+                select(RateWindow.scope).where(
+                    RateWindow.scope == func.concat("credential:", ProviderCredential.id),
+                    RateWindow.expires_at == expiry,
+                    RateWindow.requests >= ProviderCredential.requests_per_minute,
+                )
+            )
+            eligible = eligible.where(~consumed)
+        rows = await db.scalars(
+            eligible.order_by(ProviderCredential.priority, ProviderCredential.id)
+        )
+        try:
+            async with asyncio.timeout(12):
+                for row in rows:
+                    if row.secret_ref is not None:
+                        try:
+                            return SelectedCredential(
+                                row.id, row.secret_ref, await self.secrets.access(row.secret_ref)
+                            )
+                        except CredentialUnavailable:
+                            continue
+        except TimeoutError:
+            raise CredentialUnavailable() from None
+        raise CredentialUnavailable()
+
+    def _query(self, *, preview: bool = False) -> Select[tuple[Model, Provider, PricingVersion]]:
         latest = (
             select(PricingVersion.id)
             .where(PricingVersion.model_id == Model.id)
@@ -51,35 +195,58 @@ class Catalogue:
             .correlate(Model)
             .scalar_subquery()
         )
-        return (
+        query = (
             select(Model, Provider, PricingVersion)
             .join(Provider, Provider.id == Model.provider_id)
             .join(PricingVersion, PricingVersion.id == latest)
             .where(
-                Model.enabled.is_(True),
                 Provider.enabled.is_(True),
+                Provider.base_url.is_not(None),
                 Provider.adapter.in_(self.adapters),
+                exists(self.eligible(Provider.id, Provider.endpoint_revision).correlate(Provider)),
             )
         )
+        return query if preview else query.where(Model.enabled.is_(True), Model.published.is_(True))
 
-    def _available(self, model: Model, provider: Provider) -> bool:
-        return set(model.capabilities).issubset(self.adapters[provider.adapter].capabilities)
+    def _available(self, model: Model, provider: Provider, price: PricingVersion) -> bool:
+        try:
+            config = ModelConfig.model_validate(model, from_attributes=True)
+            self.validate_capabilities(config, provider)
+            validate_availability(set(config.capabilities), config.limits, set(price.rates))
+        except ValueError:
+            return False
+        return True
+
+    def validate_capabilities(self, config: ModelConfig, provider: Provider) -> None:
+        if not config.capabilities.issubset(self.adapters[provider.adapter].capabilities):
+            raise ValueError("Unsupported provider capability.")
+        if provider.adapter == "gemini" and not fullmatch(GEMINI_MODEL_PATTERN, config.upstream_id):
+            raise ValueError("Invalid Gemini model ID.")
+        if Capability.LIVE in config.capabilities and not provider.live_url:
+            raise ValueError("Live requires a configured WSS endpoint.")
 
     async def list(self, db: AsyncSession) -> list[PublicModel]:
         rows = await db.execute(self._query().order_by(Model.id))
         return [
             self._public(model, provider, price)
             for model, provider, price in rows
-            if self._available(model, provider)
+            if self._available(model, provider, price)
         ]
 
     async def lookup(
-        self, db: AsyncSession, model_id: str, capability: Capability | None = None
+        self,
+        db: AsyncSession,
+        model_id: str,
+        capability: Capability | None = None,
+        *,
+        preview: bool = False,
     ) -> tuple[Model, Provider, PricingVersion]:
-        row = (await db.execute(self._query().where(Model.id == model_id))).one_or_none()
+        row = (
+            await db.execute(self._query(preview=preview).where(Model.id == model_id))
+        ).one_or_none()
         if row is not None:
             model, provider, price = row
-            if self._available(model, provider) and (
+            if self._available(model, provider, price) and (
                 capability is None or capability in model.capabilities
             ):
                 return model, provider, price
@@ -108,35 +275,34 @@ class Catalogue:
         )
 
     async def chat(self, db: AsyncSession, model_id: str, request: ChatRequest) -> ChatEvent:
-        adapter, model, reference = await self._chat_target(db, model_id, request)
-        return await adapter.complete(
-            model.upstream_id,
-            self.credentials.resolve(reference.adapter, reference.secret_ref),
-            request,
-        )
+        model, provider, _ = await self._chat_target(db, model_id, request, Capability.CHAT)
+        credential = await self.credential(db, provider)
+        return await self.adapter(provider).complete(model.upstream_id, credential.key, request)
 
     async def stream_chat(
         self, db: AsyncSession, model_id: str, request: ChatRequest
     ) -> AsyncGenerator[ChatEvent, None]:
-        adapter, model, provider = await self._chat_target(db, model_id, request)
-        key = self.credentials.resolve(provider.adapter, provider.secret_ref)
-        async with aclosing(adapter.stream(model.upstream_id, key, request)) as events:
+        model, provider, _ = await self._chat_target(
+            db, model_id, request, Capability.CHAT_STREAMING
+        )
+        credential = await self.credential(db, provider)
+        async with aclosing(
+            self.adapter(provider).stream(model.upstream_id, credential.key, request)
+        ) as events:
             async for event in events:
                 yield event
 
     async def _chat_target(
-        self, db: AsyncSession, model_id: str, request: ChatRequest
-    ) -> tuple[Adapter, Model, Provider]:
-        model, provider, _ = await self.lookup(db, model_id, Capability.CHAT)
+        self, db: AsyncSession, model_id: str, request: ChatRequest, capability: Capability
+    ) -> tuple[Model, Provider, PricingVersion]:
+        model, provider, price = await self.lookup(db, model_id, capability)
         limit = model.limits.get("max_output_tokens")
         if limit is not None and request.max_output_tokens > limit:
             raise ProviderError("invalid_request")
-        return self.adapters[provider.adapter], model, provider
+        return model, provider, price
 
 
 class CatalogueAdmin:
-    """Transactional service for future authenticated admin endpoints."""
-
     def __init__(self, catalogue: Catalogue) -> None:
         self.catalogue = catalogue
 
@@ -150,16 +316,45 @@ class CatalogueAdmin:
     ) -> None:
         self._authorize(actor, {Role.SUPER_ADMIN})
         provider_id = _ID.validate_python(provider_id)
-        self.catalogue.validate_provider(config)
+        if config.adapter not in self.catalogue.adapters:
+            raise ValueError("Unknown provider adapter.")
+        if config.live_url and config.adapter != "gemini":
+            raise ValueError("Only Gemini supports Live.")
         provider = await db.get(Provider, provider_id, with_for_update=True)
         if provider is None:
+            if config.enabled:
+                raise ValueError("New providers must be disabled.")
             db.add(Provider(id=provider_id, **config.model_dump()))
         else:
             if provider.adapter != config.adapter:
                 raise ValueError("Provider adapter identity is immutable.")
+            endpoint_changed = (provider.base_url, provider.live_url) != (
+                config.base_url,
+                config.live_url,
+            )
+            if (
+                endpoint_changed
+                and await db.scalar(
+                    select(ProviderCredential.id)
+                    .where(
+                        ProviderCredential.provider_id == provider_id,
+                        ProviderCredential.revoked_at.is_(None),
+                    )
+                    .limit(1)
+                )
+                is not None
+            ):
+                raise ValueError("Revoke existing credentials before changing endpoints.")
+            if config.enabled:
+                if not config.base_url:
+                    raise ValueError("Enabled providers require an endpoint.")
+                await self.catalogue.credential(db, provider, check_quota=False)
             provider.display_name = config.display_name
-            provider.secret_ref = config.secret_ref
             provider.enabled = config.enabled
+            if endpoint_changed:
+                provider.endpoint_revision += 1
+            provider.base_url = config.base_url
+            provider.live_url = config.live_url
         await db.flush()
 
     async def configure_model(
@@ -170,45 +365,45 @@ class CatalogueAdmin:
         provider_id: str,
         config: ModelConfig,
     ) -> None:
-        self._authorize(actor, _operators)
+        self._authorize(actor, _OPERATORS)
         model_id = _ID.validate_python(model_id)
         provider = await db.get(Provider, provider_id)
         if provider is None or provider.adapter not in self.catalogue.adapters:
             raise ValueError("Unknown provider.")
-        if not config.capabilities.issubset(self.catalogue.adapters[provider.adapter].capabilities):
-            raise ValueError("Unsupported provider capability.")
+        self.catalogue.validate_capabilities(config, provider)
         model = await db.get(Model, model_id, with_for_update=True)
         if model is None:
             model = Model(id=model_id, provider_id=provider_id, upstream_id=config.upstream_id)
             db.add(model)
         if (model.provider_id, model.upstream_id) != (provider_id, config.upstream_id):
             raise ValueError("Model upstream identity is immutable.")
-        if config.enabled:
+        if config.enabled or config.published:
             latest = await db.scalar(
                 select(PricingVersion)
                 .where(PricingVersion.model_id == model_id)
                 .order_by(PricingVersion.version.desc())
                 .limit(1)
             )
-            if latest is None:
-                raise ValueError("Enabled models require pricing.")
-            if Capability.CHAT in config.capabilities and not _CHAT_RATES.issubset(latest.rates):
-                raise ValueError("Chat pricing requires both input and output token rates.")
+            validate_availability(
+                set(config.capabilities), config.limits, set(latest.rates) if latest else set()
+            )
         model.display_name = config.display_name
         model.capabilities = sorted(config.capabilities)
         model.limits = config.limits.model_dump()
         model.enabled = config.enabled
+        model.published = config.published
         await db.flush()
 
     async def publish_pricing(
         self, db: AsyncSession, actor: Principal, model_id: str, pricing: PricingInput
     ) -> PricingVersion:
-        self._authorize(actor, _operators)
+        self._authorize(actor, _OPERATORS)
         model = await db.get(Model, model_id, with_for_update=True)
         if model is None:
             raise ModelUnavailable()
-        if Capability.CHAT in model.capabilities and not _CHAT_RATES.issubset(pricing.rates):
-            raise ValueError("Chat pricing requires both input and output token rates.")
+        validate_availability(
+            set(model.capabilities), RequestLimits.model_validate(model.limits), set(pricing.rates)
+        )
         previous = await db.scalar(
             select(func.max(PricingVersion.version)).where(PricingVersion.model_id == model_id)
         )

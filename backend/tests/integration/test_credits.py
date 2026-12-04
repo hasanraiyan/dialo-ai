@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select, update
@@ -12,16 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import DeviceSession, User
 from app.auth.service import Principal
+from app.catalogue.models import Provider
 from app.catalogue.schemas import (
     Capability,
     ModelConfig,
     Price,
     PricingInput,
-    ProviderConfig,
     RequestLimits,
     UsageUnit,
 )
-from app.catalogue.secrets import Credentials, ProviderSettings
+from app.catalogue.secrets import MemorySecrets
 from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
@@ -32,6 +33,7 @@ from app.credits.service import Credits
 from app.credits.wallet import CreditAccountHooks, CreditError, adjust, clock, configure_starter
 from app.db.session import Database
 from tests.integration.test_catalogue import MockAdapter
+from tests.live_fixtures import seed_provider
 from tests.postgres_fixtures import alembic
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
@@ -46,7 +48,11 @@ class LiveMock(MockAdapter):
 
 def rates(credit: str) -> PricingInput:
     rate = Price.from_provider_cost(Decimal("0.001"), Decimal("1.25"), Decimal(credit) * 800)
-    return PricingInput(rates={INPUT: rate, OUTPUT: rate, AUDIO: rate})
+    return PricingInput(
+        rates=dict.fromkeys(
+            {INPUT, OUTPUT, AUDIO, UsageUnit.AUDIO_INPUT_TOKEN, UsageUnit.AUDIO_OUTPUT_TOKEN}, rate
+        )
+    )
 
 
 @pytest_asyncio.fixture
@@ -57,11 +63,8 @@ async def ledger(
     alembic(integration_settings, "upgrade", "head")
     database = Database(integration_settings)
     replica = Database(integration_settings)
-    reference = "projects/dialo-cloud/secrets/mock/versions/1"
-    catalogue = Catalogue(
-        {"mock": LiveMock()},
-        Credentials(ProviderSettings(secret_references={"mock": reference}), local=False),
-    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    catalogue = Catalogue(http, MemorySecrets(), {"mock": LiveMock})
     config = CreditSettings(
         starter_microcredits=10_000_000,
         provider_caps_usd={"beta": Decimal("0.10")},
@@ -90,30 +93,37 @@ async def ledger(
             await db.flush()
             for user in people[1:]:
                 await CreditAccountHooks(config).initialize(db, user.id)
-            await admin.configure_provider(
+            await seed_provider(
                 db,
+                catalogue,
                 actor,
                 "beta",
-                ProviderConfig(
-                    adapter="mock",
-                    display_name="Beta",
-                    enabled=True,
-                    secret_ref=reference,
-                ),
+                "mock",
+                "mock-key",
+                "https://beta.example.test/v1",
             )
+            # The isolated ledger adapter covers both metering modalities.
+            provider = await db.get(Provider, "beta")
+            assert provider is not None
+            provider.live_url = "wss://beta.example.test/ws"
             model = ModelConfig(
                 upstream_id="upstream-model",
                 display_name="Beta",
                 capabilities=frozenset({Capability.CHAT, Capability.LIVE}),
-                limits=RequestLimits(max_output_tokens=100),
+                limits=RequestLimits(max_input_tokens=10000, max_output_tokens=100),
             )
             await admin.configure_model(db, actor, "beta-model", "beta", model)
             await admin.publish_pricing(db, actor, "beta-model", rates("1"))
             await admin.configure_model(
-                db, actor, "beta-model", "beta", model.model_copy(update={"enabled": True})
+                db,
+                actor,
+                "beta-model",
+                "beta",
+                model.model_copy(update={"enabled": True, "published": True}),
             )
         yield first, second, actor, people[1].id, people[2].id
     finally:
+        await http.aclose()
         await replica.close()
         await database.close()
 

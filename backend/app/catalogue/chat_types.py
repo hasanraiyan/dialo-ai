@@ -43,6 +43,7 @@ class ChatRequest:
     max_output_tokens: int
     system: str | None = None
     tools: tuple[Tool, ...] = ()
+    response_format: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)

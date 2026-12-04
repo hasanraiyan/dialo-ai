@@ -45,6 +45,16 @@ async function confirm(page: Page) {
   await page.getByRole("alertdialog").getByRole("button", { name: "Confirm", exact: true }).click();
 }
 
+async function perform(page: Page, action: string, reason: string, details?: () => Promise<void>) {
+  const button = page.getByRole("button", { name: action, exact: true });
+  await button.click();
+  await expect(button).toBeDisabled();
+  if (details) await details();
+  await page.getByLabel("Reason", { exact: true }).fill(reason);
+  await button.click();
+  await confirm(page);
+}
+
 test("Android and web share identity and credits, and admin tracing requires consent and audit", async ({ browser, page, request }) => {
   test.setTimeout(75_000);
   const subject = fixture("owner");
@@ -225,4 +235,188 @@ test("account history, audited credit adjustment, revocation and fresh-proof del
   await expect(page.getByText("Verify the same Google account to complete deletion.")).toBeVisible();
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await expect(page.getByRole("heading", { name: "Sign in to Dialo Cloud" })).toBeVisible();
+});
+
+test("Super Admin onboards a provider, imports and prices a model, and rotates its key", async ({ page, request }) => {
+  test.setTimeout(120_000);
+  page.setDefaultTimeout(10_000);
+  const subject = fixture("operator");
+  const owner = await android(request, subject);
+  expect((await request.post(loopback + "/_test/role/" + owner.profile.id)).ok()).toBe(true);
+  const provider = `e2e-${randomUUID()}`;
+  const model = provider + "-demo-chat";
+  const manual = provider + "-manual";
+  const key = "e2e-provider-key";
+  const nextKey = "e2e-provider-next-key";
+  const providerAPI = api + "/api/v1/admin/providers/" + provider;
+
+  await google(page.context(), request, subject);
+  await page.goto("/admin/providers");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await page.getByRole("button", { name: "Add provider" }).click();
+  await page.getByLabel("Provider ID", { exact: true }).fill(provider);
+  await page.getByLabel("Display name", { exact: true }).fill("Browser fixture provider");
+  await page.getByLabel("HTTPS API base URL", { exact: true }).fill("https://providers.example.test/v1/");
+  const creation = page.waitForResponse((response) => response.url() === providerAPI && response.request().method() === "PUT");
+  await perform(page, "Save provider", "Onboard browser fixture provider");
+  const created = await creation;
+  expect(created.ok()).toBe(true);
+  expect(created.request().headers()["x-dialo-csrf"]).toBe("1");
+  expect(await created.json()).toMatchObject({ id: provider, enabled: false, display_name: "Browser fixture provider" });
+  await expect(page.getByRole("button", { name: "Enable provider" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Configure provider" }).click();
+  await page.getByLabel("Display name", { exact: true }).fill("Browser managed provider");
+  await perform(page, "Save provider", "Review fixture endpoint settings");
+  await expect(page.getByRole("heading", { name: "Browser managed provider" })).toBeVisible();
+
+  const createdKey = page.waitForResponse((response) => response.url() === providerAPI + "/credentials" && response.request().method() === "POST");
+  await perform(page, "Add credential", "Install initial fixture key", async () => {
+    await page.getByLabel("Credential label").fill("Primary fixture key");
+    const password = page.getByLabel("Provider API key");
+    await expect(password).toHaveAttribute("type", "password");
+    await password.fill(key);
+  });
+  const keyResponse = await createdKey;
+  expect(keyResponse.ok()).toBe(true);
+  expect(await keyResponse.text()).not.toContain(key);
+  await expect(page.getByText("Primary fixture key", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Provider API key")).toHaveCount(0);
+
+  await perform(page, "Add credential", "Register a disabled spare key", async () => {
+    await page.getByLabel("Credential label").fill("Spare fixture key");
+    await page.getByLabel("Provider API key").fill("e2e-provider-spare-key");
+    await page.getByRole("checkbox", { name: "Activate immediately" }).uncheck();
+  });
+  await expect(page.getByText("Spare fixture key", { exact: true })).toBeVisible();
+  await perform(page, "Activate credential", "Exercise key activation");
+  const spare = page.getByRole("listitem").filter({ hasText: "Spare fixture key" });
+  await expect(spare.getByText("Active", { exact: true })).toBeVisible();
+  await spare.getByRole("button", { name: "Disable credential", exact: true }).click();
+  await page.getByLabel("Reason", { exact: true }).fill("Exercise key disabling");
+  await spare.getByRole("button", { name: "Disable credential", exact: true }).click();
+  await confirm(page);
+  await expect(spare.getByText("Disabled", { exact: true })).toBeVisible();
+  await spare.getByRole("button", { name: "Revoke credential", exact: true }).click();
+  await page.getByLabel("Reason", { exact: true }).fill("Retire spare key");
+  await spare.getByRole("button", { name: "Revoke credential", exact: true }).click();
+  await confirm(page);
+  await expect(spare.getByText("Revoked", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText(/Connection verified/)).toBeVisible();
+  await page.getByRole("button", { name: "Fetch models" }).click();
+  await page.getByRole("checkbox", { name: /demo-chat/ }).check();
+  await perform(page, "Import selected (1)", "Import fixture model as a draft", async () => {
+    await expect(page.getByLabel("Public model ID for demo-chat")).toHaveValue(model);
+  });
+  await expect(page.getByText(`Imported ${model}.`, { exact: false })).toBeVisible();
+  expect((await request.get(v1 + "/models/" + model)).status()).toBe(404);
+
+  const settingsLoaded = page.waitForResponse((response) => response.url() === api + "/api/v1/admin/settings" && response.request().method() === "GET");
+  await page.getByRole("link", { name: "Settings & flags", exact: true }).click();
+  expect((await settingsLoaded).ok()).toBe(true);
+  await page.getByLabel("global cap usd", { exact: true }).fill("10");
+  const caps = page.getByLabel("Provider caps in USD, one provider=value per line");
+  await caps.fill([await caps.inputValue(), `${provider}=1`].filter(Boolean).join("\n"));
+  const capSaved = page.waitForResponse((response) => response.url() === api + "/api/v1/admin/settings" && response.request().method() === "PATCH");
+  await perform(page, "Save runtime settings", "Authorize isolated fixture spend");
+  expect((await capSaved).ok()).toBe(true);
+
+  await page.goto("/admin/providers");
+  const providerRow = page.getByRole("row").filter({ hasText: provider });
+  await providerRow.getByRole("button", { name: "Open provider" }).click();
+  await perform(page, "Enable provider", "Enable verified fixture provider");
+  await expect(page.getByRole("button", { name: "Disable provider" })).toBeVisible();
+
+  await page.goto("/admin/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const editor = page.getByRole("region", { name: "Model configuration" });
+  await editor.getByLabel("Model ID", { exact: true }).fill(manual);
+  await editor.getByLabel("Provider ID", { exact: true }).fill(provider);
+  await editor.getByLabel("Upstream model ID", { exact: true }).fill("fixture/manual-only");
+  await editor.getByLabel("Display name", { exact: true }).fill("Manual fixture model");
+  await editor.getByRole("checkbox", { name: "Text chat", exact: true }).check();
+  await perform(page, "Save model", "Create a manual fixture draft");
+  await expect(editor.getByRole("heading", { name: "Manual fixture model" })).toBeVisible();
+  expect((await request.get(v1 + "/models/" + manual)).status()).toBe(404);
+
+  const openModel = async () => {
+    await page.getByLabel("Public model ID", { exact: true }).fill(model);
+    await page.getByRole("button", { name: "Open model", exact: true }).click();
+    await expect(editor.getByText(model, { exact: true })).toBeVisible();
+  };
+  await openModel();
+  await editor.getByRole("checkbox", { name: "Text chat", exact: true }).check();
+  await editor.getByRole("checkbox", { name: "Streaming chat", exact: true }).check();
+  await editor.getByLabel("max input tokens", { exact: true }).fill("4096");
+  await editor.getByLabel("max output tokens", { exact: true }).fill("256");
+  await perform(page, "Save model", "Configure limits and supported chat capabilities");
+  await page.getByRole("button", { name: "Manage pricing", exact: true }).click();
+  for (const unit of ["input token", "output token"]) {
+    await page.getByRole("checkbox", { name: unit, exact: true }).check();
+    const rates = page.getByRole("group", { name: unit + " rates", exact: true });
+    await rates.getByLabel("credits per unit", { exact: true }).fill("0.001");
+    await rates.getByLabel("provider cost usd", { exact: true }).fill("0.000001");
+    await rates.getByLabel("markup multiplier", { exact: true }).fill("1");
+  }
+  await perform(page, "Publish pricing version", "Publish fixture token rates");
+  await expect(page.getByRole("row").filter({ hasText: /0\.001.*input token/ })).toBeVisible();
+
+  await editor.getByRole("checkbox", { name: "Enable model", exact: true }).check();
+  await perform(page, "Save model", "Enable fixture model without publishing it");
+  await expect(editor.getByRole("button", { name: "Disable model" })).toBeVisible();
+  expect((await request.get(v1 + "/models/" + model)).status()).toBe(404);
+  await perform(page, "Run test inference", "Authorize a bounded pre-publication chat", async () => {
+    await page.getByLabel("Test prompt").fill("One fixture turn, please.");
+  });
+  const result = page.getByRole("status").filter({ hasText: "Inference ID" });
+  await expect(result.getByText("ok", { exact: true })).toBeVisible();
+
+  await editor.getByRole("checkbox", { name: "Publish to user catalogue", exact: true }).check();
+  await perform(page, "Save model", "Publish fixture model to catalogue");
+  await expect.poll(async () => (await request.get(v1 + "/models/" + model)).status()).toBe(200);
+  expect(await (await request.get(v1 + "/models")).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: model, provider_id: provider }),
+  ]));
+  const chat = () => request.post(loopback + "/v1/chat/completions", { headers: owner.headers, data: {
+    model, messages: [{ role: "user", content: "Use the managed provider" }], max_completion_tokens: 20,
+  } });
+  const balance = async () => BigInt((await (await request.get(v1 + "/wallet", { headers: owner.headers })).json()).available_microcredits);
+  const before = await balance();
+  const initial = await chat();
+  expect(initial.ok()).toBe(true);
+  expect(await initial.json()).toMatchObject({ choices: [{ message: { content: "Hello from the fixture." } }] });
+  expect(await balance()).toBeLessThan(before);
+  const inferenceId = initial.headers()["x-dialo-inference-id"];
+  const usage = await request.get(v1 + "/admin/usage?request_id=" + inferenceId, { headers: owner.headers });
+  expect(await usage.json()).toEqual([expect.objectContaining({ id: inferenceId, provider_id: provider, model_id: model, state: "settled" })]);
+  const trace = await request.get(v1 + "/traces/" + initial.headers()["x-dialo-trace-id"], { headers: owner.headers });
+  expect(trace.ok()).toBe(true);
+  expect(await trace.text()).not.toContain(key);
+
+  await page.goto("/admin/providers");
+  await providerRow.getByRole("button", { name: "Open provider" }).click();
+  const rotatedKey = page.waitForResponse((response) => response.url().endsWith("/rotate") && response.request().method() === "POST");
+  await perform(page, "Rotate credential", "Rotate browser fixture key", async () => {
+    await page.getByLabel("Provider API key").fill(nextKey);
+  });
+  const rotation = await rotatedKey;
+  expect(rotation.ok()).toBe(true);
+  expect(await rotation.text()).not.toContain(nextKey);
+  expect((await request.post(loopback + "/_test/provider-rotation")).ok()).toBe(true);
+  expect((await chat()).ok()).toBe(true);
+  await perform(page, "Disable provider", "Block new requests for fixture provider");
+  await expect(page.getByRole("button", { name: "Enable provider" })).toBeVisible();
+  expect((await request.get(v1 + "/models/" + model)).status()).toBe(404);
+  expect((await chat()).ok()).toBe(false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("region", { name: "Provider details" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  await page.goto("/admin/audit");
+  const auditRow = page.getByRole("row").filter({ hasText: owner.profile.id }).filter({ hasText: "Rotate browser fixture key" });
+  await expect(auditRow).toBeVisible();
+  await expect(auditRow).not.toContainText(nextKey);
+  expect(await page.evaluate(() => Object.values(localStorage).concat(Object.values(sessionStorage)).join(" "))).not.toContain(nextKey);
 });

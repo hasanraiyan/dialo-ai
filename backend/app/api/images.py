@@ -53,10 +53,10 @@ async def run(request: Request, db: Db, *, edit: bool) -> Response:
             request.headers.getlist("x-dialo-parent-span-id"),
         )
         credits = cast(Credits, request.app.state.credits)
-        adapters = cast(dict[str, ImageAdapter], request.app.state.image_adapters)
+        adapter = cast(ImageAdapter | None, request.app.state.image_adapter)
         flight = await prepare(
             credits,
-            adapters,
+            adapter,
             principal,
             payload,
             request.app.state.image_timeout,

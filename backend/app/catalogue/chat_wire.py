@@ -180,10 +180,13 @@ def gemini_body(request: ChatRequest) -> dict[str, object]:
         )
     if results:
         contents.append({"role": "user", "parts": results})
-    result: dict[str, object] = {
-        "contents": contents,
-        "generationConfig": {"maxOutputTokens": request.max_output_tokens},
-    }
+    generation: dict[str, object] = {"maxOutputTokens": request.max_output_tokens}
+    if request.response_format is not None:
+        generation["responseMimeType"] = "application/json"
+        schema = request.response_format.get("json_schema")
+        if isinstance(schema, dict):
+            generation["responseJsonSchema"] = schema["schema"]
+    result: dict[str, object] = {"contents": contents, "generationConfig": generation}
     if instructions:
         result["systemInstruction"] = {"parts": [{"text": item} for item in instructions]}
     if request.tools:

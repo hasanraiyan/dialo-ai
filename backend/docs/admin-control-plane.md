@@ -1,8 +1,8 @@
 # Admin control plane
 
-Apply `0008_admin_control_plane` with `python -m alembic upgrade head` before deploying the API. The migration preserves accounts, provider and pricing IDs, the credit ledger, and the Phase 8 trace content access log. It starts the runtime config at version 0 with the deployment defaults. Roll back the application independently of the database to preserve administrative history.
+Run `python -m alembic upgrade head` before deploying the API. The original control plane migration preserves accounts, provider and pricing IDs, the credit ledger, and the Phase 8 trace content access log. It starts the runtime config at version 0 with the deployment defaults. Use the provider migration procedure to coordinate application and schema versions during rollout or rollback. [Provider migration and recovery](catalogue.md#migration-and-recovery)
 
-All endpoints use an access token in `Authorization: Bearer <token>`. The API checks the role and account status in PostgreSQL. Sensitive requests take a trimmed, nonblank `reason` of up to 500 characters. Collection endpoints accept `limit` and `offset` unless specified by their schema. The local OpenAPI document at `/openapi.json` describes the complete request and response types. Responses containing administrative or client configuration data use `Cache-Control: no-store`.
+All endpoints use an access token in `Authorization: Bearer <token>`. The API checks the role and account status in PostgreSQL. Browser mutations also require the approved `Origin` and `X-Dialo-CSRF: 1` header. Sensitive requests take a trimmed, nonblank `reason` of up to 500 characters. Collection endpoints accept `limit` and `offset` unless specified by their schema. The local OpenAPI document at `/openapi.json` describes the complete request and response types. Responses containing administrative or client configuration data use `Cache-Control: no-store`.
 
 ## Operations
 
@@ -15,7 +15,13 @@ Paths below are relative to `/api/v1/admin`. Super Admins have the Admin permiss
 | PATCH `/users/{user_id}/status` | Admin | `{suspended, reason}`. Suspension revokes all sessions. A reactivated user signs in again |
 | PATCH `/users/{user_id}/role` | Super Admin | `{role, reason}` with `user`, `admin`, or `super_admin` |
 | GET `/providers` | Admin | Provider IDs, adapters, names, and availability |
-| GET, PUT `/providers/{provider_id}` | Super Admin | Read or write a provider and its approved secret reference. PUT takes `{config, reason}` |
+| GET, PUT `/providers/{provider_id}` | GET Admin, PUT Super Admin | Read provider configuration or save `{config, reason}`. New providers start disabled |
+| GET, POST `/providers/{provider_id}/credentials` | Super Admin | List masked credential metadata or add a write-only key with `{label, key, priority, enabled, reason}` and an optional `requests_per_minute` |
+| PATCH, DELETE `/providers/{provider_id}/credentials/{credential_id}` | Super Admin | Edit metadata, enable or disable, or revoke with an audit reason |
+| POST `/providers/{provider_id}/credentials/{credential_id}/rotate` | Super Admin | Rotate with `{key, reason}` |
+| POST `/providers/{provider_id}/test-connection`, `/providers/{provider_id}/discover` | Admin | Probe or preview upstream models. Discovery accepts `{cursor?, limit?}` |
+| POST `/providers/{provider_id}/import` | Admin | Import selected model IDs, upstream IDs and display names as unpublished drafts |
+| POST `/models/{model_id}/test` | Admin | Run bounded chat against a priced model with `{authorize_cost: true, prompt, max_output_tokens, reason}` |
 | GET `/models`, GET `/models/{model_id}` | Admin | Catalogue with disabled models, capabilities, limits, and provider identifiers |
 | PUT, DELETE `/models/{model_id}` | Admin | PUT takes `{provider_id, config, reason}`. DELETE takes `{reason}` and disables the model |
 | GET, POST `/models/{model_id}/pricing` | Admin | List historical versions or publish with `{pricing: {rates}, reason}`. Publish an initial price before enabling a new model |
@@ -30,7 +36,7 @@ Paths below are relative to `/api/v1/admin`. Super Admins have the Admin permiss
 | GET, PUT `/flags` | Super Admin | Read effective flags or replace all five booleans with `{version, reason, flags}` |
 | GET `/audit` | Admin | Newest events first. Optional `actor_id` filter |
 
-An Admin can suspend, reactivate, adjust credits for, or reconcile usage for regular users. Role and account-status changes must target a different account. The last active Super Admin must transfer responsibility before deleting their own account. Provider adapter and upstream model identities remain stable. A production secret reference must match an operator-approved, numeric Google Secret Manager version. Local development can use the existing environment-backed references.
+An Admin can suspend, reactivate, adjust credits for, or reconcile usage for regular users. Role and account-status changes must target a different account. The last active Super Admin must transfer responsibility before deleting their own account. Provider adapter and upstream model identities remain stable. Operators can discover and import models. Super Admins manage provider settings and write-only credentials. The backend creates pinned Secret Manager versions in production and uses isolated in-memory secrets in local mode. See the [provider operations runbook](catalogue.md).
 
 ## Runtime settings and flags
 

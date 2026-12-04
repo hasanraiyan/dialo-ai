@@ -38,7 +38,43 @@ def main() -> None:
     alembic(settings, "upgrade", "head")
     google = GoogleAuthority()
     provider = httpx.AsyncClient(transport=httpx.MockTransport(google.fetch))
-    app = create_app(settings, identity_verifier=GoogleVerifier(auth, provider))
+    rotated = False
+
+    def fake_provider(request: httpx.Request) -> httpx.Response:
+        if request.url.host != "providers.example.test":
+            return httpx.Response(404)
+        authorization = request.headers.get("Authorization")
+        allowed_keys = {"Bearer e2e-provider-key", "Bearer e2e-provider-next-key"}
+        if authorization not in allowed_keys:
+            return httpx.Response(401)
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "demo-chat", "name": "Demo Chat"}]})
+        if request.url.path != "/v1/chat/completions":
+            return httpx.Response(404)
+        if rotated and authorization != "Bearer e2e-provider-next-key":
+            return httpx.Response(401)
+        return httpx.Response(
+            200,
+            headers={"x-request-id": "fixture-provider-chat"},
+            json={
+                "choices": [
+                    {"message": {"content": "Hello from the fixture."}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 3},
+            },
+        )
+
+    app = create_app(
+        settings,
+        identity_verifier=GoogleVerifier(auth, provider),
+        provider_transport=httpx.MockTransport(fake_provider),
+    )
+
+    @app.post("/_test/provider-rotation")
+    async def provider_rotation() -> dict[str, bool]:
+        nonlocal rotated
+        rotated = True
+        return {"ok": True}
 
     @app.post("/_test/proof")
     async def proof(body: Proof) -> dict[str, str]:

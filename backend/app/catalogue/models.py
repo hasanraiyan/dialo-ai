@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     UniqueConstraint,
     Uuid,
@@ -24,8 +25,35 @@ class Provider(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     adapter: Mapped[str] = mapped_column(String(80))
     display_name: Mapped[str] = mapped_column(String(100))
-    secret_ref: Mapped[str] = mapped_column(String(300))
+    base_url: Mapped[str | None] = mapped_column(String(512))
+    live_url: Mapped[str | None] = mapped_column(String(512))
+    endpoint_revision: Mapped[int] = mapped_column(default=0)
     enabled: Mapped[bool] = mapped_column(Boolean)
+
+
+class ProviderCredential(Base):
+    __tablename__ = "provider_credentials"
+    __table_args__ = (
+        CheckConstraint("requests_per_minute > 0", name="ck_credential_rate"),
+        CheckConstraint("priority BETWEEN 0 AND 1000", name="ck_credential_priority"),
+        CheckConstraint(
+            "NOT enabled OR (revoked_at IS NULL AND secret_ref IS NOT NULL)",
+            name="ck_credential_eligible",
+        ),
+        Index("ix_provider_credential_selection", "provider_id", "enabled", "priority", "id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid7)
+    provider_id: Mapped[str] = mapped_column(ForeignKey("providers.id"))
+    endpoint_revision: Mapped[int]
+    label: Mapped[str] = mapped_column(String(100))
+    secret_ref: Mapped[str | None] = mapped_column(String(300), unique=True)
+    retired_refs: Mapped[list[str]] = mapped_column(JSON, default=list)
+    priority: Mapped[int]
+    requests_per_minute: Mapped[int | None]
+    enabled: Mapped[bool]
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Model(Base):
@@ -39,6 +67,7 @@ class Model(Base):
     capabilities: Mapped[list[str]] = mapped_column(JSON)
     limits: Mapped[dict[str, int | None]] = mapped_column(JSON)
     enabled: Mapped[bool] = mapped_column(Boolean)
+    published: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class PricingVersion(Base):

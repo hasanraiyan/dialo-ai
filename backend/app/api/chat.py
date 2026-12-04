@@ -25,7 +25,6 @@ from app.chat.service import Flight, TurnResult, prepare
 from app.core.logging import request_id_context
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
-from app.images.adapter import BILLING_UNITS, OPENAI_IMAGE_MODELS
 from app.observability.service import parse_trace_context
 
 router = APIRouter(prefix="/v1", tags=["inference"])
@@ -316,13 +315,6 @@ async def list_models(request: Request, db: Db) -> Response:
                     ],
                 }
                 for model in models
-                if Capability.CHAT in model.capabilities
-                or (
-                    Capability.IMAGE in model.capabilities
-                    and model.upstream_id in OPENAI_IMAGE_MODELS
-                    and model.limits.max_output_tokens is not None
-                    and BILLING_UNITS <= model.pricing.credits_per_unit.keys()
-                )
             ],
         },
         headers={"Cache-Control": "no-store"},

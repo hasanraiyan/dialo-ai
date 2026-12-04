@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from decimal import Decimal
-from pathlib import Path
 
 import httpx
 import pytest
@@ -11,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.auth.models import DeviceSession, User
 from app.auth.service import Principal
-from app.catalogue.adapters import ChatEvent, ChatRequest, Message
+from app.catalogue.adapters import ChatEvent, ChatRequest, HTTPChatAdapter, Message
 from app.catalogue.models import PricingVersion
 from app.catalogue.schemas import (
     Capability,
@@ -22,17 +21,23 @@ from app.catalogue.schemas import (
     RequestLimits,
     UsageUnit,
 )
-from app.catalogue.secrets import Credentials, ProviderSettings
 from app.catalogue.service import Catalogue, CatalogueAdmin, ModelUnavailable
 from app.core.config import Settings
 from app.main import create_app
+from tests.live_fixtures import seed_provider
 from tests.postgres_fixtures import alembic
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
 
-class MockAdapter:
-    capabilities = frozenset({Capability.CHAT})
+class MockAdapter(HTTPChatAdapter):
+    capabilities = frozenset({Capability.CHAT, Capability.CHAT_STREAMING})
+
+    def build(self, model, key, request, *, stream):
+        raise NotImplementedError
+
+    def normalize(self, payload, *, stream):
+        raise NotImplementedError
 
     async def complete(self, model: str, key: SecretStr, request: ChatRequest) -> ChatEvent:
         assert model == "upstream-model"
@@ -54,30 +59,24 @@ def pricing(value: str) -> PricingInput:
     return PricingInput(rates={UsageUnit.INPUT_TOKEN: rate, UsageUnit.OUTPUT_TOKEN: rate})
 
 
-async def test_catalogue_versions_and_mock_extension(
-    integration_settings: Settings, tmp_path: Path
-) -> None:
+async def test_catalogue_versions_and_mock_extension(integration_settings: Settings) -> None:
     alembic(integration_settings, "downgrade", "base")
     alembic(integration_settings, "upgrade", "head")
     app = create_app(integration_settings)
-    reference = "projects/dialo-cloud/secrets/mock/versions/1"
     actor = Principal(User(role="super_admin", status="active"), DeviceSession())
     app_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     async with app.router.lifespan_context(app), app_client as client:
-        settings = ProviderSettings(secret_references={"mock": reference})
-        (tmp_path / "mock").write_text("mock-key", encoding="ascii")
-        credentials = Credentials(settings, local=False, mount_dir=tmp_path)
-        catalogue = Catalogue({"mock": MockAdapter()}, credentials)
-        app.state.catalogue = catalogue
+        catalogue: Catalogue = app.state.catalogue
+        catalogue.adapters["mock"] = MockAdapter
         admin = CatalogueAdmin(catalogue)
         model = ModelConfig(
             upstream_id="upstream-model",
             display_name="Example",
-            capabilities=frozenset({Capability.CHAT}),
-            limits=RequestLimits(max_output_tokens=32),
+            capabilities=frozenset({Capability.CHAT, Capability.CHAT_STREAMING}),
+            limits=RequestLimits(max_input_tokens=1024, max_output_tokens=32),
         )
         provider = ProviderConfig(
-            adapter="mock", display_name="Test provider", secret_ref=reference, enabled=True
+            adapter="mock", display_name="Test provider", base_url="https://mock.example.test/v1"
         )
         sessions = app.state.database.sessions
         async with sessions.begin() as db:
@@ -88,14 +87,20 @@ async def test_catalogue_versions_and_mock_extension(
                     "test",
                     provider,
                 )
-            await admin.configure_provider(db, actor, "test", provider)
+            await seed_provider(
+                db, catalogue, actor, "test", "mock", "mock-key", "https://mock.example.test/v1"
+            )
             await admin.configure_model(db, actor, "example", "test", model)
             await admin.publish_pricing(db, actor, "example", pricing("1.25"))
 
         assert (await client.get("/api/v1/models")).json() == []
         async with sessions.begin() as db:
             await admin.configure_model(
-                db, actor, "example", "test", model.model_copy(update={"enabled": True})
+                db,
+                actor,
+                "example",
+                "test",
+                model.model_copy(update={"enabled": True, "published": True}),
             )
             with pytest.raises(ModelUnavailable):
                 await catalogue.lookup(db, "example", Capability.IMAGE)
@@ -114,8 +119,8 @@ async def test_catalogue_versions_and_mock_extension(
         await asyncio.gather(publish("2"), publish("3"))
         response = await client.get("/api/v1/models/example")
         assert response.status_code == 200
-        assert reference not in response.text
-        assert response.json()["capabilities"] == ["chat"]
+        assert "secret_ref" not in response.text and "mock-key" not in response.text
+        assert response.json()["capabilities"] == ["chat", "chat_streaming"]
         assert response.json()["pricing"]["version"] == 3
         assert response.json()["pricing"]["credits_per_unit"]["input_token"] in {"2", "3"}
         assert (await client.get("/api/v1/models")).json() == [response.json()]

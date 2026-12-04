@@ -163,7 +163,7 @@ The backend GitHub Actions workflow runs the quality and migration tests with it
 
 ## Provider catalogue
 
-See [catalogue operations and provider checks](docs/catalogue.md).
+See [dynamic provider onboarding, credential rotation, Secret Manager IAM and migration](docs/catalogue.md).
 
 ## Credit accounting
 

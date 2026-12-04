@@ -103,6 +103,24 @@ class StreamOptions(Input):
     include_usage: bool = False
 
 
+class OutputSchema(Input):
+    name: ToolName
+    description: str | None = Field(default=None, max_length=500)
+    schema_definition: dict[str, JsonValue] = Field(alias="schema", min_length=1, max_length=128)
+    strict: bool = True
+
+
+class OutputFormat(Input):
+    type: Literal["json_object", "json_schema"]
+    json_schema: OutputSchema | None = None
+
+    @model_validator(mode="after")
+    def validate_format(self) -> Self:
+        if (self.type == "json_schema") != (self.json_schema is not None):
+            raise ValueError("A schema is required for JSON Schema output.")
+        return self
+
+
 class Completion(Input):
     model: PublicID
     messages: list[Turn] = Field(min_length=1, max_length=96)
@@ -111,6 +129,7 @@ class Completion(Input):
     max_tokens: int | None = Field(default=None, strict=True, gt=0, le=16384)
     tools: list[ToolDefinition] = Field(default_factory=list, max_length=32)
     stream_options: StreamOptions | None = None
+    response_format: OutputFormat | None = None
 
     @model_validator(mode="after")
     def valid_history(self) -> Self:
@@ -191,10 +210,18 @@ class Completion(Input):
             for t in self.tools
         )
         text_size += sum(len(t.model_dump_json().encode("utf-8")) for t in self.tools)
+        response_format = None
+        if self.response_format is not None:
+            response_format = self.response_format.model_dump(by_alias=True, exclude_none=True)
+            text_size += len(self.response_format.model_dump_json(by_alias=True).encode("utf-8"))
         if text_size > MAX_TEXT_BYTES:
             raise ValueError("Text or tool schema limit exceeded.")
         input_bound += text_size + len(tools) * 64
-        return ChatRequest(tuple(turns), max_output, tools=tools), input_bound, image_count
+        return (
+            ChatRequest(tuple(turns), max_output, tools=tools, response_format=response_format),
+            input_bound,
+            image_count,
+        )
 
 
 def parse_image(url: str) -> Image:

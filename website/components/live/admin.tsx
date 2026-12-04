@@ -6,16 +6,16 @@ import { Button } from "@/components/ui/button";
 import { credits, queryString } from "@/lib/live-api";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
 import { Operation } from "./operation";
+import { Providers, type ManagedProvider } from "./provider-management";
 import { useSession } from "./session";
 import { TraceDirectory } from "./traces";
 
 interface User {
   id: string; email: string | null; display_name: string | null; role: string; status: string; created_at: string;
 }
-interface Provider { id: string; adapter: string; display_name: string; enabled: boolean }
 interface Model {
   id: string; provider_id: string; upstream_id: string; display_name: string;
-  capabilities: string[]; limits: Record<string, number | null>; enabled: boolean;
+  capabilities: string[]; limits: Record<string, number | null>; enabled: boolean; published: boolean;
 }
 interface Pricing {
   id: string; version: number; effective_at: string;
@@ -44,7 +44,11 @@ interface Flags { version: number; flags: Record<string, boolean> }
 
 const units = ["input_token", "output_token", "audio_input_token", "audio_output_token", "audio_input_second",
   "audio_output_second", "image", "image_input_token", "image_output_token"];
-const capabilities = ["chat", "chat_tools", "chat_image_input", "live", "image", "image_edit"];
+const capabilityLabels: Record<string, string> = {
+  chat: "Text chat", chat_streaming: "Streaming chat", chat_tools: "Tool calling", chat_image_input: "Chat image input",
+  chat_structured_output: "Structured chat output", live: "Live voice", live_audio_input: "Live audio input",
+  live_audio_output: "Live audio output", image: "Image generation", image_edit: "Image editing",
+};
 const limits = ["max_input_tokens", "max_output_tokens", "max_images", "image_input_token_ceiling", "max_session_seconds"];
 const roles = ["user", "admin", "super_admin"];
 const segment = encodeURIComponent;
@@ -147,94 +151,131 @@ function UserActions({ user, close, change, allowed, canChangeRole }: {
   </section>;
 }
 
-function Providers({ revision, reload }: { revision: number; reload: () => void }) {
-  const { profile } = useSession();
-  const [selected, setSelected] = useState<string>();
-  const canEdit = profile.role === "super_admin";
+function Models({ revision, reload }: { revision: number; reload: () => void }) {
+  const [selected, setSelected] = useState<string | null>();
+  const [pricing, setPricing] = useState(false);
+  const select = (id: string | null | undefined) => { setSelected(id); setPricing(false); };
   return <>
-    {canEdit && <Button variant="outline" onClick={() => setSelected("")}>Add provider</Button>}
-    <Records<Provider> path="/admin/providers" revision={revision} rowKey={(item) => item.id}
-      columns={["Provider", "ID", "Adapter", "Status", "Action"]}
-      row={(item) => [item.display_name, item.id, item.adapter, item.enabled ? "Enabled" : "Disabled",
-        canEdit && <Button key="action" variant="outline" onClick={() => setSelected(item.id)}>Configure</Button>]} />
-    {selected === "" && <ProviderEditor key="create" saved={() => { setSelected(undefined); reload(); }} />}
-    {selected && <Data<Provider & { secret_ref: string }> path={"/admin/providers/" + segment(selected)} revision={revision}>
-      {(provider) => <ProviderEditor key={provider.id + revision} provider={provider} saved={() => { setSelected(undefined); reload(); }} />}
+    <Button variant="outline" onClick={() => select(null)}>Add model</Button>
+    <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+      event.preventDefault();
+      const id = String(new FormData(event.currentTarget).get("model_id") ?? "").trim();
+      if (id) select(id);
+    }}>
+      <label className="block text-sm">Public model ID<Input name="model_id" maxLength={80} required /></label>
+      <Button variant="outline" type="submit">Open model</Button>
+    </form>
+    {selected === null && <ModelEditor key="new" model={null} close={() => select(undefined)} saved={(id) => { select(id); reload(); }} />}
+    <Records<Model> path="/admin/models" revision={revision} rowKey={(item) => item.id}
+      columns={["Model", "ID", "Provider", "Capabilities", "Status", "Action"]}
+      row={(item) => [item.display_name, item.id, item.provider_id,
+        item.capabilities.map((capability) => capabilityLabels[capability] ?? label(capability)).join(", ") || "Unconfigured",
+        `${item.enabled ? "Enabled" : "Disabled"} · ${item.published ? "Published" : "Unpublished"}`,
+        <Button key="action" variant="outline" onClick={() => select(item.id)}>Configure</Button>]} />
+    {selected && <Data<Model> path={"/admin/models/" + segment(selected)} revision={revision}>
+      {(model) => <>
+        <ModelEditor key={model.id + revision} model={model} close={() => select(undefined)} saved={reload} />
+        <Button variant="outline" onClick={() => setPricing((value) => !value)}>{pricing ? "Hide pricing" : "Manage pricing"}</Button>
+        {pricing && <PricingEditor key={model.id + revision} model={model.id} revision={revision} reload={reload} />}
+        {model.capabilities.includes("chat") && <ModelTest key={model.id} model={model} />}
+      </>}
     </Data>}
   </>;
 }
 
-function ProviderEditor({ provider, saved }: { provider?: Provider & { secret_ref: string }; saved: () => void }) {
-  const { api } = useSession();
-  const [id, setId] = useState(provider?.id ?? "");
-  const [draft, setDraft] = useState({
-    adapter: provider?.adapter ?? "openai", display_name: provider?.display_name ?? "", secret_ref: provider?.secret_ref ?? "",
-    enabled: String(provider?.enabled ?? false),
-  });
-  return <section className="space-y-3 rounded-lg border p-4">
-    <h3 className="font-semibold">{provider ? "Configure provider" : "Add provider"}</h3>
-    {!provider && <EditorField name="Provider ID" value={id} change={setId} />}
-    <EditFields values={draft} change={(key, value) => setDraft({ ...draft, [key]: value })}
-      choices={{ enabled: ["false", "true"] }} />
-    <Operation reason label="Save provider" description="Save the approved credential reference and provider configuration."
-      run={async (reason) => {
-        await api.request("/admin/providers/" + segment(text(id)), { method: "PUT", body: { reason, config: {
-          adapter: text(draft.adapter), display_name: text(draft.display_name), secret_ref: text(draft.secret_ref), enabled: draft.enabled === "true",
-        } } });
-        saved();
-      }} />
-  </section>;
+function ModelCapabilities({ provider, capabilities, change }: {
+  provider: string; capabilities: string[]; change: (value: string[]) => void;
+}) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(provider)) return <p className="text-sm text-muted-foreground">Enter a provider ID to configure its supported capabilities.</p>;
+  return <Data<ManagedProvider> path={"/admin/providers/" + segment(provider)}>
+    {(value) => <fieldset className="grid gap-2 sm:grid-cols-2">
+      <legend className="mb-2 font-medium">Capabilities</legend>
+      {[...new Set([...value.capabilities, ...capabilities])].map((capability) => <label key={capability} className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={capabilities.includes(capability)} onChange={(event) =>
+          change(event.target.checked ? [...capabilities, capability] : capabilities.filter((item) => item !== capability))} />
+        {capabilityLabels[capability] ?? label(capability)}
+      </label>)}
+    </fieldset>}
+  </Data>;
 }
 
-function Models({ revision, reload }: { revision: number; reload: () => void }) {
-  const [selected, setSelected] = useState<Model | null>();
-  return <>
-    <Button variant="outline" onClick={() => setSelected(null)}>Add model</Button>
-    <Records<Model> path="/admin/models" revision={revision} rowKey={(item) => item.id}
-      columns={["Model", "ID", "Provider", "Capabilities", "Status", "Action"]}
-      row={(item) => [item.display_name, item.id, item.provider_id, item.capabilities.join(", "), item.enabled ? "Enabled" : "Disabled",
-        <Button key="action" variant="outline" onClick={() => setSelected(item)}>Configure</Button>]} />
-    {selected !== undefined && <ModelEditor key={selected?.id ?? "new"} model={selected}
-      saved={() => { setSelected(undefined); reload(); }} />}
-  </>;
-}
-
-function ModelEditor({ model, saved }: { model: Model | null; saved: () => void }) {
+function ModelEditor({ model, saved, close }: { model: Model | null; saved: (id: string) => void; close: () => void }) {
   const { api } = useSession();
   const [id, setId] = useState(model?.id ?? "");
-  const [draft, setDraft] = useState({
-    provider_id: model?.provider_id ?? "", upstream_id: model?.upstream_id ?? "",
-    display_name: model?.display_name ?? "", enabled: String(model?.enabled ?? false),
-  });
+  const [provider, setProvider] = useState(model?.provider_id ?? "");
+  const [upstream, setUpstream] = useState(model?.upstream_id ?? "");
+  const [name, setName] = useState(model?.display_name ?? "");
+  const [enabled, setEnabled] = useState(model?.enabled ?? false);
+  const [published, setPublished] = useState(model?.published ?? false);
   const [caps, setCaps] = useState(model?.capabilities ?? []);
   const [bounds, setBounds] = useState(Object.fromEntries(limits.map((key) => [key, String(model?.limits[key] ?? "")])));
-  return <section className="space-y-3 rounded-lg border p-4">
-    <h3 className="font-semibold">{model ? "Configure model" : "Add model"}</h3>
+  return <section className="min-w-0 space-y-4 rounded-lg border p-4" aria-label="Model configuration">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">{model ? model.display_name : "New model"}</h3>
+      <Button variant="ghost" onClick={close}>Close model</Button>
+    </div>
     {!model && <EditorField name="Model ID" value={id} change={setId} />}
-    <EditFields values={draft} change={(key, value) => setDraft({ ...draft, [key]: value })}
-      choices={{ enabled: ["false", "true"] }} />
-    <fieldset className="flex flex-wrap gap-3"><legend>Capabilities</legend>
-      {capabilities.map((cap) => <label key={cap} className="text-sm">
-        <input type="checkbox" checked={caps.includes(cap)} onChange={(event) =>
-          setCaps(event.target.checked ? [...caps, cap] : caps.filter((item) => item !== cap))} /> {label(cap)}
-      </label>)}
+    {model ? <Fields values={{ "Public model ID": model.id, Provider: model.provider_id, "Upstream model ID": model.upstream_id }} /> :
+      <div className="grid gap-3 sm:grid-cols-2">
+        <EditorField name="Provider ID" value={provider} change={(value) => { setProvider(value); setCaps([]); }} />
+        <EditorField name="Upstream model ID" value={upstream} change={setUpstream} />
+      </div>}
+    <EditorField name="Display name" value={name} change={setName} />
+    <ModelCapabilities provider={provider.trim()} capabilities={caps} change={setCaps} />
+    <fieldset>
+      <legend className="mb-2 font-medium">Request limits</legend>
+      <EditFields values={bounds} change={(key, value) => setBounds({ ...bounds, [key]: value })} />
     </fieldset>
-    <EditFields values={bounds} change={(key, value) => setBounds({ ...bounds, [key]: value })} />
-    <p className="text-sm text-muted-foreground">Publish an initial price before enabling a new model.</p>
+    {model && <fieldset className="flex flex-wrap gap-3">
+      <legend className="mb-2 font-medium">Availability</legend>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => {
+        setEnabled(event.target.checked); if (!event.target.checked) setPublished(false);
+      }} /> Enable model</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={published} disabled={!enabled}
+        onChange={(event) => setPublished(event.target.checked)} /> Publish to user catalogue</label>
+    </fieldset>}
+    <p className="text-sm text-muted-foreground">Set capability limits and publish pricing before making the model publicly available.</p>
     <Operation reason label="Save model" description="Apply this model configuration to the managed catalogue."
       run={async (reason) => {
-        if (!caps.length) throw new TypeError("Select at least one capability.");
-        await api.request("/admin/models/" + segment(text(id)), { method: "PUT", body: { reason, provider_id: text(draft.provider_id), config: {
-          upstream_id: text(draft.upstream_id), display_name: text(draft.display_name), enabled: draft.enabled === "true", capabilities: caps,
+        if (enabled && !caps.length) throw new TypeError("Select at least one capability to enable the model.");
+        const identifier = text(id);
+        await api.request("/admin/models/" + segment(identifier), { method: "PUT", body: { reason, provider_id: text(provider), config: {
+          upstream_id: text(upstream), display_name: text(name), enabled, published, capabilities: caps,
           limits: Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, value ? integer(value, 1) : null])),
         } } });
-        saved();
+        saved(identifier);
       }} />
     {model?.enabled && <Operation reason destructive label="Disable model" description="Disable the model for new managed requests."
       run={async (reason) => {
         await api.request("/admin/models/" + segment(model.id), { method: "DELETE", body: { reason } });
-        saved();
+        saved(model.id);
       }} />}
+  </section>;
+}
+
+function ModelTest({ model }: { model: Model }) {
+  const { api } = useSession();
+  const [prompt, setPrompt] = useState("");
+  const [maximum, setMaximum] = useState(String(Math.min(64, model.limits.max_output_tokens ?? 64)));
+  const [result, setResult] = useState<{ status: string; inference_id: string; usage: Record<string, number> | null }>();
+  return <section className="space-y-3 rounded-lg border p-4">
+    <h3 className="font-semibold">Test chat inference</h3>
+    <p className="text-sm text-muted-foreground">Run one bounded chat request against this model. The request uses configured pricing, credits, and spend limits.</p>
+    <Operation reason label="Run test inference" submitDisabled={!prompt.trim()}
+      description="Authorize the cost of a chat request using this model and your account’s credits."
+      run={async (reason) => {
+        const count = integer(maximum, 1);
+        if (count > Math.min(128, model.limits.max_output_tokens ?? 128)) throw new TypeError("Use an output limit within the model’s limit and at most 128 tokens.");
+        setResult(undefined);
+        setResult(await api.request("/admin/models/" + segment(model.id) + "/test", { method: "POST", body: {
+          reason, authorize_cost: true, prompt: text(prompt), max_output_tokens: count,
+        } }));
+        setPrompt("");
+      }}>
+      <label className="block text-sm">Test prompt<Input value={prompt} maxLength={1000} onChange={(event) => setPrompt(event.target.value)} /></label>
+      <EditorField name="Test output token limit" value={maximum} change={setMaximum} />
+    </Operation>
+    {result && <div role="status"><Fields values={{ Status: result.status, "Inference ID": result.inference_id, Usage: metrics(result.usage) }} /></div>}
   </section>;
 }
 
@@ -265,7 +306,9 @@ function PricingEditor({ model, revision, reload }: { model: string; revision: n
           else delete next[unit];
           setEntries(next);
         }} /> {label(unit)}</label>
-        {entries[unit] && <EditFields values={entries[unit]} change={(key, value) => setEntries({ ...entries, [unit]: { ...entries[unit], [key]: value } })} />}
+        {entries[unit] && <div className="space-y-2" role="group" aria-label={label(unit) + " rates"}>
+          <EditFields values={entries[unit]} change={(key, value) => setEntries({ ...entries, [unit]: { ...entries[unit], [key]: value } })} />
+        </div>}
       </div>)}
       <Operation reason disabled={!Object.keys(entries).length} label="Publish pricing version"
         description="Publish a new effective pricing version. Existing requests keep their pinned version."

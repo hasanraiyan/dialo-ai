@@ -13,7 +13,6 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from PIL import Image
-from pydantic import SecretStr
 from sqlalchemy import select
 from starlette.types import Message, Scope
 
@@ -26,8 +25,8 @@ from app.catalogue.schemas import (
     ModelConfig,
     Price,
     PricingInput,
-    ProviderConfig,
     RequestLimits,
+    UsageUnit,
 )
 from app.catalogue.service import CatalogueAdmin
 from app.core.config import Settings
@@ -36,11 +35,11 @@ from app.core.logging import JsonFormatter
 from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
 from app.credits.service import Credits
-from app.images.adapter import BILLING_UNITS, OpenAIImages
+from app.images.adapter import BILLING_UNITS
 from app.images.protocol import DIMENSIONS
 from app.main import create_app
 from app.observability.models import TraceContent, TraceSpan
-from tests.live_fixtures import seed_device
+from tests.live_fixtures import seed_device, seed_provider
 from tests.postgres_fixtures import alembic
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
@@ -87,7 +86,7 @@ class Upstream:
 
     async def request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        assert request.url.host == "api.openai.com"
+        assert request.url.host == "openai.example.test"
         assert request.headers["authorization"] == "Bearer image-test-canary"
         headers = {"X-Request-ID": "provider-image-reference"}
         if self.silent is not None:
@@ -143,18 +142,15 @@ async def seed_images(credits: Credits) -> None:
         provider_cost_usd=Decimal("0.000001"),
         markup_multiplier=Decimal(1),
     )
-    ref = "env:openai"
     async with credits.sessions.begin() as db:
-        await admin.configure_provider(
+        await seed_provider(
             db,
+            credits.catalogue,
             actor,
             "openai",
-            ProviderConfig(
-                adapter="openai",
-                display_name="OpenAI",
-                enabled=True,
-                secret_ref=ref,
-            ),
+            "openai",
+            "image-test-canary",
+            "https://openai.example.test/v1",
         )
         for public, upstream, editing in (
             ("image-beta", "gpt-image-2.6-flare", True),
@@ -177,11 +173,19 @@ async def seed_images(credits: Credits) -> None:
             )
             await admin.configure_model(db, actor, public, "openai", model)
             await admin.publish_pricing(
-                db, actor, public, PricingInput(rates=dict.fromkeys(BILLING_UNITS, rate))
+                db,
+                actor,
+                public,
+                PricingInput(rates=dict.fromkeys(BILLING_UNITS | {UsageUnit.OUTPUT_TOKEN}, rate)),
             )
-            await admin.configure_model(
-                db, actor, public, "openai", model.model_copy(update={"enabled": True})
-            )
+            if public != "unsupported-image":
+                await admin.configure_model(
+                    db,
+                    actor,
+                    public,
+                    "openai",
+                    model.model_copy(update={"enabled": True, "published": True}),
+                )
 
 
 @pytest.fixture(scope="module")
@@ -197,7 +201,6 @@ async def gateway(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
     settings = schema.model_copy(
         update={
             "auth": auth_settings,
-            "openai_api_key": SecretStr("image-test-canary"),
             "credits": CreditSettings(
                 starter_microcredits=100_000,
                 global_cap_usd=Decimal(5),
@@ -205,19 +208,14 @@ async def gateway(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
             ),
         }
     )
-    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream.request)) as upstream_http:
-        app = create_app(
-            settings, image_adapter=OpenAIImages(upstream_http, "https://api.openai.com/v1")
-        )
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://local"
-            ) as http,
-        ):
-            credits = app.state.credits
-            await seed_images(credits)
-            yield Gateway(app, http, upstream, credits, auth_settings)
+    app = create_app(settings, provider_transport=httpx.MockTransport(upstream.request))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as http,
+    ):
+        credits = app.state.credits
+        await seed_images(credits)
+        yield Gateway(app, http, upstream, credits, auth_settings)
 
 
 @pytest.mark.parametrize("edit", [False, True])
@@ -305,10 +303,13 @@ async def test_denied_or_malformed_images_do_not_reach_provider(gateway: Gateway
     assert set(available["image-beta"]) == {"image", "image_edit"}
     assert available["generation-only"] == ["image"]
     assert "unsupported-image" not in available
+    unavailable = await gateway.client.post(
+        GEN, headers=headers, json=params | {"model": "unsupported-image"}
+    )
+    assert unavailable.status_code == 404
     for change in (
         {"n": 2},
         {"size": "2048x2048"},
-        {"model": "unsupported-image"},
         {"url": "https://bad.test"},
     ):
         result = await gateway.client.post(GEN, headers=headers, json=params | change)
