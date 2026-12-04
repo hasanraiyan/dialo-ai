@@ -3,7 +3,11 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import Script from "next/script";
-import { Button } from "@/components/ui/button";
+import { ArrowLeft, CircleAlert, Shield } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { LoadingState } from "@/components/patterns/state-view";
 import { DashboardShell } from "@/components/shells/dashboard-shell";
 import { ADMIN_DASHBOARD_NAV_ITEMS, USER_DASHBOARD_NAV_ITEMS } from "@/lib/navigation";
 import { ApiError, LiveApi, apiMessage, type Profile } from "@/lib/live-api";
@@ -74,11 +78,22 @@ export function GoogleProof({ api, clientId, deletion = false, submit }: {
   return <>
     <Script src="https://accounts.google.com/gsi/client" onReady={() => setReady(true)}
       onError={() => setFailure("Google Sign-In could not load. Reload the page to try again.")} />
-    <div ref={element} />
-    {busy && <p role="status">Verifying with Dialo Cloud…</p>}
-    {failure && <p role="alert">{failure}</p>}
+    <div ref={element} className="min-h-10" />
+    {busy && <p role="status" className="text-sm text-muted-foreground">Verifying with Dialo Cloud…</p>}
+    {failure && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertDescription>{failure}</AlertDescription></Alert>}
     {failure && ready && <Button variant="outline" onClick={() => { setFailure(""); setAttempt(attempt + 1); }}>Try again</Button>}
   </>;
+}
+
+function AuthenticationLayout({ children }: { children: ReactNode }) {
+  return <main className="flex min-h-dvh items-start justify-center bg-muted/20 px-4 py-8 sm:items-center sm:py-12">
+    <div className="w-full max-w-md space-y-4">
+      <Link href="/" className="inline-flex min-h-10 items-center gap-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground">
+        <ArrowLeft className="size-4" aria-hidden="true" /> Dialo home
+      </Link>
+      {children}
+    </div>
+  </main>;
 }
 
 export function LiveSession({ origin, googleClientId, admin, children }: {
@@ -113,21 +128,33 @@ export function LiveSession({ origin, googleClientId, admin, children }: {
     return () => { active = false; };
   }, [api]);
 
-  if (loading) return <main className="p-8" role="status">Restoring your session…</main>;
-  if (!profile) return <main className="mx-auto max-w-lg space-y-4 p-8">
-    <h1 className="text-2xl font-semibold">Sign in to Dialo Cloud</h1>
-    <p>Use the same Google account you use on Android.</p>
-    {failure && <p role="alert">{failure}</p>}
-    <GoogleProof api={api} clientId={googleClientId} submit={async (proof) => {
-      setProfile(await api.signIn(proof));
-      channel.current?.postMessage("session-changed");
-      setFailure("");
-    }} />
-  </main>;
-  if (admin && profile.role === "user") return <main className="p-8">
-    <h1 className="text-xl font-semibold">Admin access required</h1>
-    <Link href="/dashboard" className="underline">Go to your dashboard</Link>
-  </main>;
+  if (loading) return <AuthenticationLayout><LoadingState label="Restoring your session…" /></AuthenticationLayout>;
+  if (!profile) return <AuthenticationLayout>
+    <Card className="rounded-xl border border-border ring-0 [--card-spacing:--spacing(5)] sm:[--card-spacing:--spacing(7)]">
+      <CardHeader className="gap-3">
+        <span aria-hidden="true" className="grid size-10 place-items-center rounded-lg bg-primary text-lg font-bold text-primary-foreground">D</span>
+        <h1 className="text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">Sign in to Dialo Cloud</h1>
+        <p className="text-sm leading-relaxed text-muted-foreground">Use the same Google account you use on Android.</p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {failure && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertDescription>{failure}</AlertDescription></Alert>}
+        <GoogleProof api={api} clientId={googleClientId} submit={async (proof) => {
+          setProfile(await api.signIn(proof));
+          channel.current?.postMessage("session-changed");
+          setFailure("");
+        }} />
+      </CardContent>
+    </Card>
+  </AuthenticationLayout>;
+  if (admin && profile.role === "user") return <AuthenticationLayout>
+    <Card className="rounded-xl border border-border ring-0 [--card-spacing:--spacing(5)] sm:[--card-spacing:--spacing(7)]">
+      <CardHeader className="gap-3">
+        <span className="grid size-10 place-items-center rounded-lg bg-muted text-foreground"><Shield className="size-5" aria-hidden="true" /></span>
+        <h1 className="text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">Admin access required</h1>
+      </CardHeader>
+      <CardContent><Link href="/dashboard" className={buttonVariants({ variant: "outline" })}>Go to your dashboard</Link></CardContent>
+    </Card>
+  </AuthenticationLayout>;
   const role = profile.role === "super_admin" ? "Super Admin" : profile.role === "admin" ? "Admin" : "User";
   return <Session.Provider value={{ api, profile, googleClientId, broadcastSessionChange: () => channel.current?.postMessage("session-changed") }}>
     <DashboardShell areaLabel={admin ? "Admin Console" : "Dialo Cloud"} roleBadge={role}

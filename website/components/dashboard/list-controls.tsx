@@ -224,23 +224,12 @@ export function RecordTable<T extends { id: string }>({
   minWidth: string;
 }) {
   return (
-    <div
-      role="region"
-      aria-label={`${caption} scroll area`}
-      tabIndex={0}
-      className="max-w-full min-w-0 overflow-x-auto rounded-xl border border-border bg-card focus-visible:outline-ring"
-    >
-      <DataTable
-        caption={caption}
-        columns={columns}
-        rows={rows}
-        getRowKey={(row) => row.id}
-        className={cn(
-          "overflow-visible rounded-none border-0 [&_[data-slot=table-container]]:overflow-visible",
-          "[&_table]:text-sm [&_td]:px-3 [&_td]:py-3 [&_th]:bg-muted/35 [&_th]:px-3 [&_th]:text-xs",
-          minWidth,
-        )}
-      />
-    </div>
+    <DataTable
+      caption={caption}
+      columns={columns}
+      rows={rows}
+      getRowKey={(row) => row.id}
+      tableClassName={minWidth}
+    />
   );
 }

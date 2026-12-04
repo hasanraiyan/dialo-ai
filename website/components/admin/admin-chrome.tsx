@@ -4,6 +4,9 @@ import { useId, type ReactNode } from "react";
 
 import { DashboardShell } from "@/components/shells/dashboard-shell";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { ADMIN_DASHBOARD_NAV_ITEMS } from "@/lib/navigation";
 import type { AdminPreviewScenario, AdminRole } from "@/lib/admin-mock";
 
@@ -23,36 +26,36 @@ function AdminControls() {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-col gap-3 border border-border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="outline">Local mock</Badge>
+      <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4 xl:flex-row xl:items-center xl:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <Badge variant="secondary">Local mock</Badge>
           <p className="text-xs leading-relaxed text-muted-foreground">
             Deterministic preview data. Changes reset on reload; no backend or secret manager is contacted.
           </p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
-            <label htmlFor={scenarioId} className="block text-xs font-medium text-muted-foreground">Preview data</label>
-            <select
+        <div className="grid gap-3 sm:grid-cols-[minmax(7rem,1fr)_minmax(10rem,1.35fr)] xl:shrink-0">
+          <div className="min-w-0 space-y-1.5">
+            <Label htmlFor={scenarioId}>Preview data</Label>
+            <NativeSelect
               id={scenarioId}
               value={scenario}
               onChange={(event) => setScenario(event.target.value as AdminPreviewScenario)}
-              className="h-8 min-w-24 border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="w-full"
             >
-              {Object.entries(SCENARIOS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
+              {Object.entries(SCENARIOS).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}
+            </NativeSelect>
           </div>
-          <div className="space-y-1">
-            <label htmlFor={roleId} className="block text-xs font-medium text-muted-foreground">Development mock role preview</label>
-            <select
+          <div className="min-w-0 space-y-1.5">
+            <Label htmlFor={roleId}>Development mock role preview</Label>
+            <NativeSelect
               id={roleId}
               value={role}
               onChange={(event) => setRole(event.target.value as AdminRole)}
-              className="h-8 min-w-36 border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="w-full"
             >
-              <option value="admin">Admin (Mock)</option>
-              <option value="super_admin">Super Admin (Mock)</option>
-            </select>
+              <NativeSelectOption value="admin">Admin (Mock)</NativeSelectOption>
+              <NativeSelectOption value="super_admin">Super Admin (Mock)</NativeSelectOption>
+            </NativeSelect>
           </div>
         </div>
       </div>
@@ -60,12 +63,12 @@ function AdminControls() {
         <div
           role={notice.kind === "error" ? "alert" : "status"}
           aria-live={notice.kind === "error" ? "assertive" : "polite"}
-          className={`flex items-start justify-between gap-3 border p-3 text-sm ${notice.kind === "error" ? "border-destructive/40 bg-destructive/5 text-destructive" : "border-success/40 bg-success/5 text-foreground"}`}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm ${notice.kind === "error" ? "border-destructive/40 bg-destructive/5 text-foreground" : "border-success/40 bg-success/5 text-foreground"}`}
         >
           <span>{notice.message}</span>
-          <button type="button" onClick={clearNotice} className="shrink-0 rounded-sm px-1 text-xs underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring">
+          <Button type="button" variant="outline" size="sm" onClick={clearNotice}>
             Dismiss
-          </button>
+          </Button>
         </div>
       )}
     </div>

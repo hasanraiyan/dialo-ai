@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
+import { Minus, Plus } from "lucide-react";
 import { buildTrace, type TraceDetail, type TraceSpan } from "@/lib/trace-tree";
 import { credits } from "@/lib/live-api";
 import { Button } from "@/components/ui/button";
@@ -29,17 +30,17 @@ function TraceTree({ trace, content, controls }: {
     const timing = duration !== null && !node.skew && Number.isFinite(node.start) && Number.isFinite(node.end);
     const offset = timing ? node.start - first : 0;
     const length = timing ? node.end - node.start : 0;
-    rows.push(<li key={id} className="grid gap-1 border-t px-2 py-1 sm:grid-cols-2 sm:items-center">
-      <div className="flex min-w-0 items-center" style={{ paddingLeft: Math.min(depth, 8) * 10 }}>
+    rows.push(<li key={id} className="grid min-w-0 gap-1.5 border-t px-2 py-2 sm:grid-cols-2 sm:items-center">
+      <div className="flex min-w-0 items-center" style={{ paddingInlineStart: Math.min(depth, 8) * 8 }}>
         {node.children.length > 0 && <Button size="icon-sm" variant="ghost" aria-expanded={open}
           aria-label={`${open ? "Collapse" : "Expand"} ${node.span.name}`}
           onClick={() => setCollapsed((previous) => {
             const next = new Set(previous);
             if (next.has(id)) next.delete(id); else next.add(id);
             return next;
-          })}>{open ? "−" : "+"}</Button>}
+          })}>{open ? <Minus aria-hidden="true" /> : <Plus aria-hidden="true" />}</Button>}
         <Button variant={selection === id ? "secondary" : "ghost"} aria-pressed={selection === id}
-          className="h-auto min-w-0 justify-start whitespace-normal text-left break-all"
+          className="h-auto min-w-0 justify-start text-left whitespace-normal [overflow-wrap:anywhere]"
           onClick={() => setSelection(id)}>{node.span.name}</Button>
       </div>
       <div className="min-w-0 space-y-1">
@@ -57,8 +58,8 @@ function TraceTree({ trace, content, controls }: {
       </div>
     </li>);
   }
-  return <section className="space-y-3 rounded-lg border p-3" aria-label="Trace waterfall">
-    <h3 className="font-semibold">Trace waterfall</h3>
+  return <section className="min-w-0 space-y-3 rounded-lg border border-border bg-card p-4 sm:p-5" aria-label="Trace waterfall">
+    <h2 className="font-semibold">Trace waterfall</h2>
     <p className="break-all text-sm text-muted-foreground">{trace.trace_id}</p>
     <p>{duration === null ? "Observed duration unavailable" : `Observed duration ${duration} ms`}
       {(trace.partial || [...nodes.values()].some((node) => node.partial || node.skew)) && " · Partial timing"}</p>
@@ -78,8 +79,8 @@ function SpanInspector({ span, content }: { span: TraceSpan; content?: string })
       "Reported usage": metrics(span.usage),
       "Charged credits": span.charged_microcredits == null ? "Unavailable" : credits(span.charged_microcredits),
     }} />
-    <h4 className="font-semibold">Redacted input / output</h4>
+    <h3 className="font-semibold">Redacted input / output</h3>
     {content === undefined ? <p>Diagnostic content is unavailable. Access requires authorization and owner consent.</p>
-      : <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded border p-3">{content}</pre>}
+      : <pre className="max-h-80 overflow-auto rounded-md border bg-muted/35 p-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{content}</pre>}
   </section>;
 }

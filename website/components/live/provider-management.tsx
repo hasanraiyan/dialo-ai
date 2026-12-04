@@ -1,9 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { FormField } from "@/components/patterns/form-field";
+import { EmptyState } from "@/components/patterns/state-view";
 import { apiMessage } from "@/lib/live-api";
 import { Data, Fields, Records, date } from "./data";
 import { Operation } from "./operation";
@@ -44,8 +51,7 @@ interface DiscoveredModel { upstream_id: string; display_name: string }
 interface DiscoveryPage { models: DiscoveredModel[]; next_cursor: string | null }
 interface ImportModel extends DiscoveredModel { id: string }
 
-const selectClass = "h-8 w-full border border-input bg-background px-2.5 text-xs";
-const sectionClass = "min-w-0 space-y-4 rounded-lg border p-4 sm:p-5";
+const sectionClass = "min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5";
 const providerIdPattern = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const importLimit = 25;
 
@@ -88,14 +94,14 @@ export function Providers({ revision, reload }: { revision: number; reload: () =
   const [creating, setCreating] = useState(false);
   const canEdit = profile.role === "super_admin";
   return <>
-    {canEdit ? <Button variant="outline" onClick={() => { setCreating(true); setSelected(null); }}>Add provider</Button> :
+    {canEdit ? <Button onClick={() => { setCreating(true); setSelected(null); }}>Add provider</Button> :
       <p className="text-sm text-muted-foreground">Provider configuration and credentials require Super Admin access.</p>}
     {creating && <ProviderEditor saved={(id) => { setCreating(false); setSelected(id); reload(); }}
       cancel={() => setCreating(false)} />}
     <Records<ManagedProvider> path="/admin/providers" revision={revision} rowKey={(item) => item.id}
       columns={["Provider", "Protocol", "Status", "Credentials", "Action"]}
       row={(item) => [<div key="provider"><strong>{item.display_name}</strong><div className="text-muted-foreground">{item.id}</div></div>,
-        protocols[item.adapter], status(item), keyStatus(item),
+        protocols[item.adapter], <Badge key="status" variant={item.enabled ? "secondary" : "outline"}>{status(item)}</Badge>, keyStatus(item),
         <Button key="open" variant="outline" aria-expanded={selected === item.id}
           onClick={() => { setSelected(item.id); setCreating(false); }}>Open provider</Button>]} />
     {selected && <Data<ManagedProvider> path={providerPath(selected)} revision={revision}>
@@ -114,7 +120,7 @@ function ProviderDetail({ provider, canEdit, close, reload }: {
   return <div className="space-y-4">
     <section className={sectionClass} aria-label="Provider details">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-lg font-semibold">{provider.display_name}</h3>
+        <h2 className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{provider.display_name}</h2>
         <Button variant="ghost" onClick={close}>Close details</Button>
       </div>
       <Fields values={{
@@ -154,20 +160,30 @@ function ProviderEditor({ provider, saved, cancel }: {
   const [name, setName] = useState(provider?.display_name ?? "");
   const [base, setBase] = useState(provider?.base_url ?? "");
   const [live, setLive] = useState(provider?.live_url ?? "");
+  const fieldId = useId();
 
   return <section className={sectionClass}>
-    <h3 className="font-semibold">{provider ? "Provider configuration" : "New provider"}</h3>
+    <h2 className="font-semibold">{provider ? "Provider configuration" : "New provider"}</h2>
     <div className="grid gap-3 sm:grid-cols-2">
-      {!provider && <label className="text-sm">Provider ID<Input value={id} maxLength={80} onChange={(event) => setId(event.target.value)} /></label>}
-      <label className="text-sm">Display name<Input value={name} maxLength={100} onChange={(event) => setName(event.target.value)} /></label>
-      {!provider && <label className="text-sm">Protocol<select className={selectClass} value={adapter}
-        onChange={(event) => setAdapter(event.target.value as Protocol)}>
-        {Object.entries(protocols).map(([value, description]) => <option key={value} value={value}>{description}</option>)}
-      </select></label>}
-      <label className="text-sm">HTTPS API base URL<Input type="url" value={base} maxLength={512} placeholder="https://provider.example/v1"
-        spellCheck={false} onChange={(event) => setBase(event.target.value)} /></label>
-      {adapter === "gemini" && <label className="text-sm sm:col-span-2">Live WebSocket URL (optional)<Input type="url" value={live}
-        maxLength={512} spellCheck={false} placeholder="wss://provider.example/ws/..." onChange={(event) => setLive(event.target.value)} /></label>}
+      {!provider && <FormField id={`${fieldId}-id`} label="Provider ID">{(props) =>
+        <Input {...props} value={id} maxLength={80} onChange={(event) => setId(event.target.value)} />
+      }</FormField>}
+      <FormField id={`${fieldId}-name`} label="Display name">{(props) =>
+        <Input {...props} value={name} maxLength={100} onChange={(event) => setName(event.target.value)} />
+      }</FormField>
+      {!provider && <FormField id={`${fieldId}-protocol`} label="Protocol">{(props) =>
+        <NativeSelect {...props} className="w-full" value={adapter} onChange={(event) => setAdapter(event.target.value as Protocol)}>
+          {Object.entries(protocols).map(([value, description]) => <NativeSelectOption key={value} value={value}>{description}</NativeSelectOption>)}
+        </NativeSelect>
+      }</FormField>}
+      <FormField id={`${fieldId}-endpoint`} label="HTTPS API base URL">{(props) =>
+        <Input {...props} type="url" value={base} maxLength={512} placeholder="https://provider.example/v1"
+          spellCheck={false} onChange={(event) => setBase(event.target.value)} />
+      }</FormField>
+      {adapter === "gemini" && <FormField id={`${fieldId}-live`} label="Live WebSocket URL (optional)" className="sm:col-span-2">{(props) =>
+        <Input {...props} type="url" value={live} maxLength={512} spellCheck={false}
+          placeholder="wss://provider.example/ws/..." onChange={(event) => setLive(event.target.value)} />
+      }</FormField>}
     </div>
     <p className="text-sm text-muted-foreground">{provider ? "Revoke existing credentials before changing an endpoint." :
       "New providers start disabled. Add credentials and verify the connection before enabling inference."}</p>
@@ -193,7 +209,7 @@ function Credentials({ provider, reload }: { provider: string; reload: () => voi
   const pageSize = 25;
   const path = providerPath(provider) + "/credentials";
   return <section className={sectionClass} aria-label="Provider credentials">
-    <h3 className="font-semibold">Credentials</h3>
+    <h2 className="font-semibold">Credentials</h2>
     <CredentialEditor path={path} reload={reload} />
     <Data<Credential[]> path={`${path}?limit=${pageSize}&offset=${page * pageSize}`}>
       {(credentials) => <>
@@ -203,12 +219,14 @@ function Credentials({ provider, reload }: { provider: string; reload: () => voi
             return <li key={credential.id} className="space-y-3 py-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <div className="min-w-0">
-                  <strong className="break-words">{credential.label}</strong>
-                  <p className="break-words text-sm text-muted-foreground">{credential.masked} · Priority {credential.priority}
+                  <strong className="[overflow-wrap:anywhere]">{credential.label}</strong>
+                  <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{credential.masked} · Priority {credential.priority}
                     {credential.requests_per_minute ? ` · ${credential.requests_per_minute} requests/min` : ""}</p>
                 </div>
-                <p className="text-sm">{credential.revoked ? "Revoked" : credential.enabled ? "Active" : "Disabled"}
-                  {credential.cooldown_until && ` · Cooldown until ${date(credential.cooldown_until)}`}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={credential.enabled ? "secondary" : "outline"}>{credential.revoked ? "Revoked" : credential.enabled ? "Active" : "Disabled"}</Badge>
+                  {credential.cooldown_until && <span className="text-xs text-muted-foreground">Cooldown until {date(credential.cooldown_until)}</span>}
+                </div>
               </div>
               {credential.cleanup_pending && <p className="text-sm text-muted-foreground">Secret storage cleanup is pending.</p>}
               {credential.revoked ? credential.cleanup_pending && <Operation reason label="Retry secret cleanup"
@@ -217,7 +235,8 @@ function Credentials({ provider, reload }: { provider: string; reload: () => voi
                 <CredentialEditor path={target} credential={credential} reload={reload} />}
             </li>;
           })}
-        </ul> : <p className="text-sm text-muted-foreground">{page ? "No more credentials." : "No credentials have been added."}</p>}
+        </ul> : <EmptyState title={page ? "No more credentials." : "No credentials have been added."}
+          description={page ? "Return to the previous page to review credentials." : "Add a credential to test this provider’s connection."} />}
         {(page > 0 || credentials.length === pageSize) && <div className="flex flex-wrap gap-2">
           <Button variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous credentials</Button>
           <Button variant="outline" disabled={credentials.length < pageSize} onClick={() => setPage(page + 1)}>Next credentials</Button>
@@ -257,7 +276,7 @@ function CredentialEditor({ path, credential, reload }: { path: string; credenti
     run={(reason) => submitKey(path, { reason, enabled, ...metadata() })}>
     {fields}
     {keyField}
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Activate immediately</label>
+    <FieldLabel className="min-h-10"><Checkbox checked={enabled} onCheckedChange={setEnabled} /> Activate immediately</FieldLabel>
   </Operation>;
 
   return <div className="flex flex-wrap items-start gap-3">
@@ -322,35 +341,35 @@ function Discovery({ provider }: { provider: ManagedProvider }) {
 
   return <section className={sectionClass} aria-label="Connection and model discovery">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h3 className="font-semibold">Connection and model discovery</h3>
+      <h2 className="font-semibold">Connection and model discovery</h2>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" disabled={!ready || busy} onClick={() => void run(async (signal) => {
           setProbe("");
           const result = await api.request<{ status: string; count: number }>(path + "/test-connection", { method: "POST", signal });
           if (!signal.aborted) setProbe(result.status === "ok" ? `Connection verified. ${result.count} models returned.` : "The provider could not be verified.");
         })}>Test connection</Button>
-        <Button variant="outline" disabled={!ready || busy} onClick={() => void fetchModels()}>Fetch models</Button>
+        <Button disabled={!ready || busy} onClick={() => void fetchModels()}>Fetch models</Button>
       </div>
     </div>
     {!ready && <p className="text-sm text-muted-foreground">Configure an endpoint and activate a credential to connect.</p>}
-    {busy && <p role="status">Contacting provider…</p>}
-    {probe && <p role="status">{probe}</p>}
-    {failure && <p role="alert">{failure}</p>}
-    {notice && <p role="status">{notice} <Link className="underline" href="/admin/models">Open model catalogue</Link></p>}
+    {busy && <p role="status" className="text-sm text-muted-foreground">Contacting provider…</p>}
+    {probe && <Alert role="status"><AlertDescription>{probe}</AlertDescription></Alert>}
+    {failure && <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert>}
+    {notice && <Alert role="status"><AlertDescription>{notice} <Link href="/admin/models">Open model catalogue</Link></AlertDescription></Alert>}
     {page && <>
       {page.models.length ? <fieldset className="space-y-2">
         <legend className="text-sm font-medium">Models returned by the provider</legend>
         <ul className="divide-y border-y">
           {page.models.map((model) => {
             const checked = selection.some((item) => item.upstream_id === model.upstream_id);
-            return <li key={model.upstream_id} className="py-2"><label className="flex items-start gap-3 text-sm">
-              <input className="mt-1" type="checkbox" checked={checked} disabled={busy || (!checked && selection.length >= importLimit)}
-                onChange={(event) => choose(model, event.target.checked)} />
-              <span className="min-w-0 break-words">{model.display_name}<small className="block text-muted-foreground">{model.upstream_id}</small></span>
-            </label></li>;
+            return <li key={model.upstream_id} className="py-1"><FieldLabel className="min-h-11 w-full items-center gap-3">
+              <Checkbox checked={checked} disabled={busy || (!checked && selection.length >= importLimit)}
+                onCheckedChange={(next) => choose(model, next)} />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{model.display_name}<small className="block font-normal text-muted-foreground">{model.upstream_id}</small></span>
+            </FieldLabel></li>;
           })}
         </ul>
-      </fieldset> : <p className="text-sm text-muted-foreground">This page returned no models. You can add a model manually in the model catalogue.</p>}
+      </fieldset> : <EmptyState title="This page returned no models." description="You can add a model manually in the model catalogue." />}
       {page.next_cursor && <Button variant="outline" disabled={!ready || busy} onClick={() => void fetchModels(page.next_cursor ?? undefined)}>Next models</Button>}
       {!!selection.length && <Operation reason label={`Import selected (${selection.length})`} disabled={busy}
         description="Import these models as unpublished drafts. Configure capabilities, limits, and pricing in the model catalogue."
@@ -365,7 +384,7 @@ function Discovery({ provider }: { provider: ManagedProvider }) {
           setSelection([]);
           setNotice(imported.length ? `Imported ${imported.map(({ id }) => id).join(", ")}.` : "The selected models already exist.");
         }}>
-        {selection.map((item) => <label key={item.upstream_id} className="block break-words text-sm">Public model ID for {item.upstream_id}
+        {selection.map((item) => <label key={item.upstream_id} className="block text-sm [overflow-wrap:anywhere]">Public model ID for {item.upstream_id}
           <Input value={item.id} maxLength={80} onChange={(event) => {
             const id = event.target.value;
             setSelection((previous) => previous.map((model) => model.upstream_id === item.upstream_id ? { ...model, id } : model));

@@ -140,8 +140,7 @@ export function AdminPageHeading({ title, description, actions }: {
   return (
     <header className="flex flex-col justify-between gap-3 border-b border-border pb-4 sm:flex-row sm:items-end">
       <div className="min-w-0 space-y-1">
-        <p className="text-[11px] font-semibold tracking-[0.13em] text-primary uppercase">Operations / {title}</p>
-        <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h2>
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>
         <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{description}</p>
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -156,8 +155,8 @@ export function AdminTable({ caption, columns, children, className = "" }: {
   className?: string;
 }) {
   return (
-    <div className={`overflow-x-auto border border-border bg-card ${className}`}>
-      <Table>
+    <div className={`min-w-0 overflow-hidden rounded-lg border border-border bg-card ${className}`}>
+      <Table scrollLabel={caption}>
         <TableCaption className="sr-only">{caption}</TableCaption>
         <TableHeader>
           <TableRow>

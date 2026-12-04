@@ -1,8 +1,15 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { FormField } from "@/components/patterns/form-field";
+import { DisabledState } from "@/components/patterns/state-view";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Checkbox } from "@/components/ui/checkbox";
+import { FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import { credits, queryString } from "@/lib/live-api";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
 import { Operation } from "./operation";
@@ -52,7 +59,7 @@ const capabilityLabels: Record<string, string> = {
 const limits = ["max_input_tokens", "max_output_tokens", "max_images", "image_input_token_ceiling", "max_session_seconds"];
 const roles = ["user", "admin", "super_admin"];
 const segment = encodeURIComponent;
-const selectStyle = "block h-9 w-full rounded-md border bg-background px-2 text-sm";
+const panelClass = "min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5";
 
 function label(name: string) { return name.replaceAll("_", " "); }
 
@@ -83,22 +90,24 @@ function decimal(value: string) {
 }
 
 function Search({ fields, submit }: { fields: string[]; submit: (values: Record<string, string>) => void }) {
-  return <form className="grid items-end gap-3 sm:grid-cols-3" onSubmit={(event) => {
+  const id = useId();
+  return <form className="grid items-end gap-3 rounded-lg border border-border bg-card p-4 sm:grid-cols-3" onSubmit={(event) => {
     event.preventDefault();
     submit(Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, String(value).trim()])));
-  }}>{fields.map((key) => <label key={key} className="text-sm capitalize">{key === "q" ? "Search accounts" : label(key)}
-    <Input name={key} />
-  </label>)}<Button type="submit">Filter</Button></form>;
+  }}>{fields.map((key) => <FormField key={key} id={`${id}-${key}`} label={key === "q" ? "Search accounts" : label(key)} className="min-w-0 capitalize">
+    {(props) => <Input {...props} name={key} />}
+  </FormField>)}<Button type="submit" className="sm:justify-self-start">Filter</Button></form>;
 }
 
 function EditorField({ name, value, change, choices, type }: {
   name: string; value: string; change: (value: string) => void; choices?: string[]; type?: string;
 }) {
-  return <label className="block text-sm capitalize">{label(name)}
-    {choices ? <select className={selectStyle} value={value} onChange={(event) => change(event.target.value)}>
-      {choices.map((choice) => <option key={choice}>{choice}</option>)}
-    </select> : <Input value={value} type={type ?? "text"} onChange={(event) => change(event.target.value)} />}
-  </label>;
+  const id = useId();
+  return <FormField id={id} label={label(name)} className="min-w-0 capitalize">
+    {(props) => choices ? <NativeSelect {...props} className="w-full" value={value} onChange={(event) => change(event.target.value)}>
+      {choices.map((choice) => <NativeSelectOption key={choice}>{choice}</NativeSelectOption>)}
+    </NativeSelect> : <Input {...props} value={value} type={type ?? "text"} onChange={(event) => change(event.target.value)} />}
+  </FormField>;
 }
 
 function EditFields({ values, change, choices = {}, types = {} }: {
@@ -138,7 +147,7 @@ function UserActions({ user, close, change, allowed, canChangeRole }: {
   user: User; close: () => void; change: (action: string, body: unknown) => Promise<void>; allowed: boolean; canChangeRole: boolean;
 }) {
   const [role, setRole] = useState(user.role);
-  return <section className="space-y-3 rounded-lg border p-4">
+  return <section className={panelClass}>
     <Fields values={{ Account: user.display_name, Email: user.email, ID: user.id, Status: user.status, Role: user.role }} />
     {allowed && <Operation reason label={user.status === "suspended" ? "Reactivate account" : "Suspend account"}
       description="Update the account’s access. Suspension revokes all of its device sessions."
@@ -156,7 +165,7 @@ function Models({ revision, reload }: { revision: number; reload: () => void }) 
   const [pricing, setPricing] = useState(false);
   const select = (id: string | null | undefined) => { setSelected(id); setPricing(false); };
   return <>
-    <Button variant="outline" onClick={() => select(null)}>Add model</Button>
+    <Button onClick={() => select(null)}>Add model</Button>
     <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault();
       const id = String(new FormData(event.currentTarget).get("model_id") ?? "").trim();
@@ -188,13 +197,13 @@ function ModelCapabilities({ provider, capabilities, change }: {
 }) {
   if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(provider)) return <p className="text-sm text-muted-foreground">Enter a provider ID to configure its supported capabilities.</p>;
   return <Data<ManagedProvider> path={"/admin/providers/" + segment(provider)}>
-    {(value) => <fieldset className="grid gap-2 sm:grid-cols-2">
+    {(value) => <fieldset className="grid min-w-0 gap-1 sm:grid-cols-2">
       <legend className="mb-2 font-medium">Capabilities</legend>
-      {[...new Set([...value.capabilities, ...capabilities])].map((capability) => <label key={capability} className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={capabilities.includes(capability)} onChange={(event) =>
-          change(event.target.checked ? [...capabilities, capability] : capabilities.filter((item) => item !== capability))} />
+      {[...new Set([...value.capabilities, ...capabilities])].map((capability) => <FieldLabel key={capability} className="min-h-10">
+        <Checkbox checked={capabilities.includes(capability)} onCheckedChange={(checked) =>
+          change(checked ? [...capabilities, capability] : capabilities.filter((item) => item !== capability))} />
         {capabilityLabels[capability] ?? label(capability)}
-      </label>)}
+      </FieldLabel>)}
     </fieldset>}
   </Data>;
 }
@@ -209,9 +218,9 @@ function ModelEditor({ model, saved, close }: { model: Model | null; saved: (id:
   const [published, setPublished] = useState(model?.published ?? false);
   const [caps, setCaps] = useState(model?.capabilities ?? []);
   const [bounds, setBounds] = useState(Object.fromEntries(limits.map((key) => [key, String(model?.limits[key] ?? "")])));
-  return <section className="min-w-0 space-y-4 rounded-lg border p-4" aria-label="Model configuration">
+  return <section className={panelClass} aria-label="Model configuration">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">{model ? model.display_name : "New model"}</h3>
+      <h2 className="font-semibold [overflow-wrap:anywhere]">{model ? model.display_name : "New model"}</h2>
       <Button variant="ghost" onClick={close}>Close model</Button>
     </div>
     {!model && <EditorField name="Model ID" value={id} change={setId} />}
@@ -226,13 +235,13 @@ function ModelEditor({ model, saved, close }: { model: Model | null; saved: (id:
       <legend className="mb-2 font-medium">Request limits</legend>
       <EditFields values={bounds} change={(key, value) => setBounds({ ...bounds, [key]: value })} />
     </fieldset>
-    {model && <fieldset className="flex flex-wrap gap-3">
+    {model && <fieldset className="flex min-w-0 flex-wrap gap-x-4">
       <legend className="mb-2 font-medium">Availability</legend>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => {
-        setEnabled(event.target.checked); if (!event.target.checked) setPublished(false);
-      }} /> Enable model</label>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={published} disabled={!enabled}
-        onChange={(event) => setPublished(event.target.checked)} /> Publish to user catalogue</label>
+      <FieldLabel className="min-h-10"><Checkbox checked={enabled} onCheckedChange={(checked) => {
+        setEnabled(checked); if (!checked) setPublished(false);
+      }} /> Enable model</FieldLabel>
+      <FieldLabel className="min-h-10"><Checkbox checked={published} disabled={!enabled}
+        onCheckedChange={setPublished} /> Publish to user catalogue</FieldLabel>
     </fieldset>}
     <p className="text-sm text-muted-foreground">Set capability limits and publish pricing before making the model publicly available.</p>
     <Operation reason label="Save model" description="Apply this model configuration to the managed catalogue."
@@ -258,8 +267,8 @@ function ModelTest({ model }: { model: Model }) {
   const [prompt, setPrompt] = useState("");
   const [maximum, setMaximum] = useState(String(Math.min(64, model.limits.max_output_tokens ?? 64)));
   const [result, setResult] = useState<{ status: string; inference_id: string; usage: Record<string, number> | null }>();
-  return <section className="space-y-3 rounded-lg border p-4">
-    <h3 className="font-semibold">Test chat inference</h3>
+  return <section className={panelClass}>
+    <h2 className="font-semibold">Test chat inference</h2>
     <p className="text-sm text-muted-foreground">Run one bounded chat request against this model. The request uses configured pricing, credits, and spend limits.</p>
     <Operation reason label="Run test inference" submitDisabled={!prompt.trim()}
       description="Authorize the cost of a chat request using this model and your account’s credits."
@@ -298,14 +307,14 @@ function PricingEditor({ model, revision, reload }: { model: string; revision: n
         metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.credits_per_unit]))),
         metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.provider_cost_usd])), " USD"),
         metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.markup_multiplier])))]} />
-    <fieldset className="space-y-3 rounded border p-4"><legend>New immutable pricing version</legend>
+    <fieldset className={panelClass}><legend className="px-1 font-medium">New immutable pricing version</legend>
       {units.map((unit) => <div key={unit}>
-        <label className="capitalize"><input type="checkbox" checked={unit in entries} onChange={(event) => {
+        <FieldLabel className="min-h-10 capitalize"><Checkbox checked={unit in entries} onCheckedChange={(checked) => {
           const next = { ...entries };
-          if (event.target.checked) next[unit] = { credits_per_unit: "", provider_cost_usd: "", markup_multiplier: "" };
+          if (checked) next[unit] = { credits_per_unit: "", provider_cost_usd: "", markup_multiplier: "" };
           else delete next[unit];
           setEntries(next);
-        }} /> {label(unit)}</label>
+        }} /> {label(unit)}</FieldLabel>
         {entries[unit] && <div className="space-y-2" role="group" aria-label={label(unit) + " rates"}>
           <EditFields values={entries[unit]} change={(key, value) => setEntries({ ...entries, [unit]: { ...entries[unit], [key]: value } })} />
         </div>}
@@ -378,7 +387,7 @@ function AdminUsage({ revision, reload }: { revision: number; reload: () => void
 function Reconcile({ request, saved }: { request: Usage; saved: () => void }) {
   const { api } = useSession();
   const [values, setValues] = useState(Object.fromEntries(units.map((unit) => [unit, String(request.usage?.[unit] ?? "")])));
-  return <section className="space-y-3 rounded border p-4">
+  return <section className={panelClass}>
     <Fields values={{ Request: request.id, Capability: request.capability, "Pinned price": request.price_id, "Overrun (USD)": request.overrun }} />
     <EditFields values={values} change={(key, value) => setValues({ ...values, [key]: value })} />
     <Operation reason label="Reconcile usage" description="Submit the complete verified cumulative usage for this request using its pinned pricing."
@@ -393,7 +402,7 @@ function Reconcile({ request, saved }: { request: Usage; saved: () => void }) {
 
 function SettingsPanel({ revision, reload }: { revision: number; reload: () => void }) {
   const { profile } = useSession();
-  if (profile.role !== "super_admin") return <p role="status">Settings and feature flags require Super Admin access.</p>;
+  if (profile.role !== "super_admin") return <DisabledState title="Settings and feature flags" reason="Settings and feature flags require Super Admin access." />;
   return <>
     <Data<Policy> path="/admin/settings" revision={revision}>{(policy) =>
       <PolicyEditor key={policy.version + ":" + revision} policy={policy} reload={reload} />}</Data>
@@ -405,17 +414,18 @@ function SettingsPanel({ revision, reload }: { revision: number; reload: () => v
 
 function PolicyEditor({ policy, reload }: { policy: Policy; reload: () => void }) {
   const { api } = useSession();
+  const capsId = useId();
   const { provider_caps_usd, ...initial } = policy.settings;
   const [values, setValues] = useState(Object.fromEntries(Object.entries(initial).map(([key, value]) => [key, String(value)])));
   const [caps, setCaps] = useState(Object.entries(provider_caps_usd).map(([key, value]) => key + "=" + value).join("\n"));
   const [starter, setStarter] = useState(policy.starter.amount_microcredits_exact);
   const [expiry, setExpiry] = useState(String(policy.starter.expiry_days ?? ""));
-  return <section className="space-y-3 rounded border p-4">
-    <h3 className="font-semibold">Runtime settings</h3>
+  return <section className={panelClass}>
+    <h2 className="font-semibold">Runtime settings</h2>
     <EditFields values={values} change={(key, value) => setValues({ ...values, [key]: value })} />
-    <label className="block text-sm">Provider caps in USD, one provider=value per line
-      <textarea className="block w-full rounded border bg-background p-2" value={caps} onChange={(event) => setCaps(event.target.value)} />
-    </label>
+    <FormField id={capsId} label="Provider caps in USD, one provider=value per line">
+      {(props) => <Textarea {...props} value={caps} onChange={(event) => setCaps(event.target.value)} />}
+    </FormField>
     <EditorField name="Starter grant in microcredits" value={starter} change={setStarter} />
     <EditorField name="Optional starter expiry in days" value={expiry} change={setExpiry} />
     <Operation reason label="Save runtime settings" description="Replace the reviewed runtime policy and starter grant settings."
@@ -439,11 +449,11 @@ function PolicyEditor({ policy, reload }: { policy: Policy; reload: () => void }
 function FlagEditor({ data, reload }: { data: Flags; reload: () => void }) {
   const { api } = useSession();
   const [flags, setFlags] = useState(data.flags);
-  return <section className="space-y-3 rounded border p-4">
-    <h3 className="font-semibold">Feature flags</h3>
-    <div className="flex flex-wrap gap-3">{Object.entries(flags).map(([key, enabled]) => <label key={key} className="capitalize">
-      <input type="checkbox" checked={enabled} onChange={(event) => setFlags({ ...flags, [key]: event.target.checked })} /> {key}
-    </label>)}</div>
+  return <section className={panelClass}>
+    <h2 className="font-semibold">Feature flags</h2>
+    <div className="flex flex-wrap gap-x-4">{Object.entries(flags).map(([key, enabled]) => <FieldLabel key={key} className="min-h-10 capitalize">
+      <Checkbox checked={enabled} onCheckedChange={(checked) => setFlags({ ...flags, [key]: checked })} /> {key}
+    </FieldLabel>)}</div>
     <Operation reason label="Save feature flags" description="Apply these flags to managed Cloud features."
       run={async (reason) => {
         await api.request("/admin/flags", { method: "PUT", body: { reason, version: data.version, flags } });
@@ -476,7 +486,7 @@ function Overview({ revision }: { revision: number }) {
       }} />}
     </Data>
     <SpendTable revision={revision} />
-    <h3 className="font-semibold">Recent audit events</h3>
+    <h2 className="font-semibold">Recent audit events</h2>
     <Data<Audit[]> path="/admin/audit?limit=5" revision={revision}>{(items) => <RecordTable items={items} rowKey={(item) => item.id}
       columns={["Action", "Actor", "Reason", "Time"]} row={(item) => [item.action, item.actor_id, item.reason, date(item.created_at)]} />}</Data>
   </>;
@@ -501,7 +511,7 @@ export function LiveAdmin({ section }: { section: string }) {
   };
   const { title, content } = sections[section] ?? sections.overview;
   return <section className="space-y-4"><Heading title={title} />
-    {notice && <p role="status">{notice}</p>}
+    {notice && <Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>}
     {content}
   </section>;
 }

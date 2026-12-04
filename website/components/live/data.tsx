@@ -5,6 +5,8 @@ import { useSession } from "./session";
 import { apiMessage, queryString } from "@/lib/live-api";
 import { Button } from "@/components/ui/button";
 import { DashboardHeading } from "@/components/dashboard/dashboard-primitives";
+import { DataTable } from "@/components/patterns/data-table";
+import { ErrorState, LoadingState } from "@/components/patterns/state-view";
 
 export { DashboardHeading as Heading };
 
@@ -27,8 +29,8 @@ export function useData<T>(path: string, revision = 0) {
 
 export function Data<T>({ path, revision, children }: { path: string; revision?: number; children: (data: T) => ReactNode }) {
   const result = useData<T>(path, revision);
-  if (result.error) return <div className="space-y-2"><p role="alert">{result.error}</p><Button variant="outline" onClick={result.reload}>Retry</Button></div>;
-  if (result.data === undefined) return <p role="status">Loading…</p>;
+  if (result.error) return <ErrorState message={result.error} retryLabel="Retry" onRetry={result.reload} />;
+  if (result.data === undefined) return <LoadingState label="Loading records" />;
   return children(result.data);
 }
 
@@ -53,7 +55,7 @@ function RecordPages<T>({ path, revision, columns, row, rowKey, cursor }: {
       const next = Array.isArray(data) ? items.length === size ? String(pages.length + 1) : null : data.next_cursor;
       return <>
         <RecordTable {...{ items, columns, row, rowKey }} />
-        {(next || pages.length > 0) && <div className="flex gap-2">
+        {(next || pages.length > 0) && <div role="group" aria-label="Record pages" className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={!pages.length} onClick={() => setPages(pages.slice(0, -1))}>Previous</Button>
           <Button variant="outline" disabled={!next} onClick={() => { if (next) setPages([...pages, next]); }}>Next</Button>
         </div>}
@@ -65,20 +67,21 @@ function RecordPages<T>({ path, revision, columns, row, rowKey, cursor }: {
 export function RecordTable<T>({ items, columns, row, rowKey }: {
   items: T[]; columns: string[]; row: (item: T) => ReactNode[]; rowKey: (item: T) => string;
 }) {
-  if (!items.length) return <p>No records found.</p>;
-  return <div className="overflow-x-auto rounded-lg border"><table className="w-full text-left text-sm">
-    <thead className="bg-muted"><tr>{columns.map((column) => <th className="p-3" scope="col" key={column}>{column}</th>)}</tr></thead>
-    <tbody>{items.map((item) => <tr className="border-t" key={rowKey(item)}>
-      {row(item).map((value, index) => <td className="p-3 align-top" key={columns[index]}>{value}</td>)}
-    </tr>)}</tbody>
-  </table></div>;
+  const rows = items.map((item) => ({ id: rowKey(item), cells: row(item) }));
+  return <DataTable<{ id: string; cells: ReactNode[] }>
+    caption={`${columns[0]} records`}
+    columns={columns.map((label, index) => ({ id: label, header: label, cell: (item) => item.cells[index] }))}
+    rows={rows}
+    getRowKey={(item) => item.id}
+    tableClassName="[&_td]:align-top [&_td]:whitespace-normal [&_td]:[overflow-wrap:anywhere]"
+  />;
 }
 
 export function Fields({ values }: { values: Record<string, ReactNode> }) {
-  return <dl className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2">
+  return <dl className="grid min-w-0 gap-4 rounded-lg border border-border bg-card p-4 sm:grid-cols-2 sm:p-5">
     {Object.entries(values).map(([label, value]) => <div key={label} className="min-w-0">
       <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className="break-words">{value ?? "Unavailable"}</dd>
+      <dd className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">{value ?? "Unavailable"}</dd>
     </div>)}
   </dl>;
 }

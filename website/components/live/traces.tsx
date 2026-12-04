@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { FormField } from "@/components/patterns/form-field";
 import { ApiError, apiMessage, queryString } from "@/lib/live-api";
 import type { TraceDetail, TraceSummary } from "@/lib/trace-tree";
 import { Data, Heading, RecordTable, Records, date } from "./data";
@@ -17,6 +20,7 @@ const fields = [["model", "Model"], ["provider", "Provider"], ["from_time", "Fro
 
 export function TraceDirectory({ admin = false }: { admin?: boolean }) {
   const { api } = useSession();
+  const fieldId = useId();
   const [filters, setFilters] = useState("");
   const [invalid, setInvalid] = useState("");
   const [owner, setOwner] = useState("");
@@ -29,7 +33,7 @@ export function TraceDirectory({ admin = false }: { admin?: boolean }) {
   const adminBase = "/admin/users/" + encodeURIComponent(owner) + "/traces";
   return <section className="space-y-4">
     <Heading title={admin ? "Trace diagnostics" : "Traces"} description={admin ? "Search an account’s operational traces. Diagnostic reads are audited." : "Inspect the timing and outcome of your Cloud and Android spans."} />
-    <form className="grid items-end gap-3 sm:grid-cols-3" onSubmit={(event) => {
+    <form className="grid items-end gap-3 rounded-lg border border-border bg-card p-4 sm:grid-cols-2 xl:grid-cols-3" onSubmit={(event) => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const values = Object.fromEntries([...form].map(([key, value]) => [key, String(value).trim()]));
@@ -44,14 +48,21 @@ export function TraceDirectory({ admin = false }: { admin?: boolean }) {
       setResult(undefined);
       setOffset(0);
     }}>
-      {admin && <label className="text-sm">Account ID<Input name="owner" required /></label>}
-      {fields.map(([name, label]) => <label key={name} className="text-sm">{label}<Input name={name} type={name.endsWith("_time") ? "datetime-local" : "text"} maxLength={name === "provider" ? 40 : 100} /></label>)}
-      <label className="text-sm">Status<select name="status" className="block h-9 w-full rounded border bg-background">
-        <option value="">All statuses</option>{statuses.map((status) => <option key={status}>{status}</option>)}
-      </select></label>
-      <Button type="submit">{admin ? "Set search filters" : "Apply filters"}</Button>
+      {admin && <FormField id={`${fieldId}-owner`} label="Account ID">{(props) =>
+        <Input {...props} name="owner" required />
+      }</FormField>}
+      {fields.map(([name, label]) => <FormField key={name} id={`${fieldId}-${name}`} label={label}>{(props) =>
+        <Input {...props} name={name} type={name.endsWith("_time") ? "datetime-local" : "text"} maxLength={name === "provider" ? 40 : 100} />
+      }</FormField>)}
+      <FormField id={`${fieldId}-status`} label="Status">{(props) =>
+        <NativeSelect {...props} name="status" className="w-full">
+          <NativeSelectOption value="">All statuses</NativeSelectOption>
+          {statuses.map((status) => <NativeSelectOption key={status}>{status}</NativeSelectOption>)}
+        </NativeSelect>
+      }</FormField>
+      <Button type="submit" className="sm:justify-self-start">{admin ? "Set search filters" : "Apply filters"}</Button>
     </form>
-    {invalid && <p role="alert">{invalid}</p>}
+    {invalid && <Alert variant="destructive"><AlertDescription>{invalid}</AlertDescription></Alert>}
     {admin ? owner && <>
       <Operation key={adminBase + filters} reason label="Search account traces" description="Record the reason and search traces scoped to this account."
         run={async (reason) => {
@@ -64,7 +75,7 @@ export function TraceDirectory({ admin = false }: { admin?: boolean }) {
       {result && <>
         <RecordTable items={result} columns={columns} rowKey={(item) => item.trace_id}
           row={(item) => [...summaryRow(item), <Button key="inspect" variant="outline" onClick={() => setSelection(item.trace_id)}>Inspect</Button>]} />
-        <div className="flex gap-2">
+        <div role="group" aria-label="Trace result pages" className="flex flex-wrap gap-2">
           <Button variant="outline" disabled={!offset} onClick={() => { searchRevision.current++; setOffset(offset - limit); setResult(undefined); setSelection(""); }}>Previous</Button>
           <Button variant="outline" disabled={result.length < limit} onClick={() => { searchRevision.current++; setOffset(offset + limit); setResult(undefined); setSelection(""); }}>Next</Button>
         </div>
@@ -123,7 +134,7 @@ function AdminTraceDetail({ path }: { path: string }) {
               else throw new TypeError(apiMessage(error));
             }
           }} />}
-      {unavailable && <p role="status">Diagnostic content is unavailable. Access requires authorization and owner consent.</p>}
+      {unavailable && <Alert role="status"><AlertDescription>Diagnostic content is unavailable. Access requires authorization and owner consent.</AlertDescription></Alert>}
     </div>} />}
   </div>;
 }

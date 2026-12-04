@@ -3,10 +3,10 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu } from "lucide-react";
+import { ArrowRight, Menu } from "lucide-react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Sheet,
   SheetContent,
@@ -21,8 +21,50 @@ export interface PublicShellProps {
   children: React.ReactNode;
 }
 
+function BrandLink({ label = "Dialo" }: { label?: string }) {
+  return (
+    <Link href="/" className="inline-flex min-h-11 w-fit items-center gap-2.5 rounded-md font-semibold tracking-tight text-foreground">
+      <span aria-hidden="true" className="grid size-8 place-items-center rounded-md bg-primary text-sm font-bold text-primary-foreground">
+        D
+      </span>
+      <span className="text-lg">{label}</span>
+    </Link>
+  );
+}
+
+function PublicNavigation({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
+  return (
+    <nav
+      aria-label={onNavigate ? "Mobile navigation" : "Primary navigation"}
+      className={onNavigate ? "flex flex-col gap-1" : "hidden items-center gap-1 lg:flex"}
+    >
+      {PUBLIC_NAV_ITEMS.map(({ href, label }) => {
+        const active = pathname === href;
+        const isBeta = href === "/download";
+        return (
+          <Link
+            key={href}
+            href={href}
+            aria-current={active ? "page" : undefined}
+            onNavigate={onNavigate}
+            className={cn(
+              isBeta
+                ? cn(buttonVariants(), "min-h-11 gap-2 px-3 text-sm", onNavigate ? "mt-3 justify-between" : "ml-2")
+                : "flex min-h-11 items-center rounded-md px-3 text-sm font-medium transition-colors motion-reduce:transition-none",
+              !isBeta && (active ? "bg-brand-subtle text-brand-ink" : "text-muted-foreground hover:bg-muted hover:text-foreground"),
+            )}
+          >
+            {label}
+            {isBeta && <ArrowRight aria-hidden="true" className="size-4" />}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function PublicShell({ children }: PublicShellProps) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
   return (
@@ -34,48 +76,13 @@ export function PublicShell({ children }: PublicShellProps) {
         Skip to content
       </a>
 
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur-sm">
-        <div className="dialo-container flex h-16 items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
-            >
-              <span aria-hidden="true" className="inline-flex size-7 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
-                D
-              </span>
-              <span>Dialo</span>
-            </Link>
-          </div>
-
-          <nav
-            aria-label="Primary navigation"
-            className="hidden items-center gap-1 md:flex"
-          >
-            {PUBLIC_NAV_ITEMS.map((item) => {
-              const active = pathname === item.href;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                    active
-                      ? "bg-secondary text-secondary-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  {item.label}
-                </Link>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-2">
+      <header className="sticky top-0 z-40 border-b border-border bg-background">
+        <div className="dialo-container flex h-(--header-height) items-center justify-between gap-2 sm:gap-4">
+          <BrandLink />
+          <PublicNavigation pathname={pathname} />
+          <div className="flex shrink-0 items-center gap-2">
             <ThemeToggle />
-
-            <div className="md:hidden">
+            <div className="lg:hidden">
               <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
                 <SheetTrigger
                   render={
@@ -83,40 +90,20 @@ export function PublicShell({ children }: PublicShellProps) {
                       type="button"
                       variant="outline"
                       size="icon"
+                      className="size-11"
                       aria-label="Open navigation menu"
                     >
                       <Menu className="size-4" aria-hidden="true" />
                     </Button>
                   }
                 />
-                <SheetContent side="right" className="w-72">
-                  <SheetHeader>
-                    <SheetTitle>Dialo navigation</SheetTitle>
+                <SheetContent side="right" className="overflow-y-auto data-[side=right]:w-[min(20rem,calc(100vw-1.5rem))]">
+                  <SheetHeader className="border-b border-border px-5 py-4">
+                    <SheetTitle className="flex min-h-9 items-center pr-9 text-base font-semibold">Dialo navigation</SheetTitle>
                   </SheetHeader>
-                  <nav
-                    aria-label="Mobile navigation"
-                    className="mt-6 flex flex-col gap-1"
-                  >
-                    {PUBLIC_NAV_ITEMS.map((item) => {
-                      const active = pathname === item.href;
-                      return (
-                        <Link
-                          key={item.href}
-                          href={item.href}
-                          aria-current={active ? "page" : undefined}
-                          onClick={() => setMobileOpen(false)}
-                          className={cn(
-                            "rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                            active
-                              ? "bg-secondary text-secondary-foreground"
-                              : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                          )}
-                        >
-                          {item.label}
-                        </Link>
-                      );
-                    })}
-                  </nav>
+                  <div className="p-4">
+                    <PublicNavigation pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+                  </div>
                 </SheetContent>
               </Sheet>
             </div>
@@ -124,16 +111,16 @@ export function PublicShell({ children }: PublicShellProps) {
         </div>
       </header>
 
-      <main id="main-content" tabIndex={-1} className="flex-1 scroll-mt-16">
+      <main id="main-content" tabIndex={-1} className="flex-1 scroll-mt-(--header-height)">
         {children}
       </main>
 
-      <footer className="border-t border-border bg-muted/20 py-6">
-        <div className="dialo-container flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
-          <p>Dialo for Android</p>
-          <nav aria-label="Footer navigation" className="flex flex-wrap gap-4">
+      <footer className="border-t border-border bg-muted/35 py-6 sm:py-8">
+        <div className="dialo-container flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <BrandLink label="Dialo for Android" />
+          <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-5 gap-y-1">
             {PUBLIC_FOOTER_ITEMS.map(({ href, label }) => (
-              <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className="hover:text-foreground hover:underline">
+              <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className="inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline aria-[current=page]:text-brand-ink">
                 {label}
               </Link>
             ))}
