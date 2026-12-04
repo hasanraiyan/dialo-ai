@@ -1,6 +1,7 @@
 package com.simaigateway.companion.dialer.images
 
 import android.content.Context
+import com.simaigateway.companion.dialer.DialoCloud
 import android.graphics.BitmapFactory
 import java.util.Base64
 import com.simaigateway.companion.dialer.AiPower
@@ -118,13 +119,15 @@ object ImageJobService {
         val ctx = context ?: return null
         if (!AiPower.isEnabled(ctx)) return "Dialo AI is turned off."
         val role = if (operation == ImageOperation.GENERATE) ModelRole.IMAGE_GENERATION else ModelRole.IMAGE_EDITING
-        val sel = AiStore.selection(role) ?: return "No ${role.label.lowercase()} model selected in Settings → AI."
+        val cloudMode = DialoCloud.enabled(ctx)
+        val sel = (if (cloudMode) DialoCloud.selection(ctx, role) else AiStore.selection(role)) ?: return "No ${role.label.lowercase()} model selected in Settings → AI."
+        if (cloudMode) return null
         val provider = AiStore.provider(sel.providerId) ?: return "Selected ${role.label.lowercase()} provider is unavailable."
         AiStore.apiKey(ctx, provider.id) ?: return "No API key saved for ${provider.name}."
         return null
     }
 
-    fun execute(
+    suspend fun execute(
         context: Context,
         vfs: VirtualFileSystem,
         actor: VfsContext,
@@ -148,11 +151,18 @@ object ImageJobService {
         } else {
             ModelRole.IMAGE_EDITING
         }
-        val sel = AiStore.selection(role)
+        val cloudMode = !actor.isSimCall && DialoCloud.enabled(context)
+        val sel = (if (cloudMode) DialoCloud.selection(context, role) else AiStore.selection(role))
             ?: return errorJson("No ${role.label.lowercase()} model is configured. Choose one in Settings → AI.")
-        val provider = AiStore.provider(sel.providerId)
+        val provider = (if (cloudMode) DialoCloud.provider(sel) else AiStore.provider(sel.providerId))
             ?: return errorJson("The configured ${role.label.lowercase()} provider could not be found.")
-        val apiKey = AiStore.apiKey(context, provider.id)
+        val apiKey = (if (cloudMode) {
+            try {
+                DialoCloud.session(context, sel).accessToken
+            } catch (error: IOException) {
+                return errorJson(error.message ?: "Dialo Cloud images are unavailable.")
+            }
+        } else AiStore.apiKey(context, provider.id))
             ?: return errorJson("No API key saved for ${provider.name}.")
 
         // Strictly use the caller's thread-scoped VfsContext (isUiActor = false) for source authorization.
@@ -203,7 +213,7 @@ object ImageJobService {
                     onCall = onCall,
                 )
                 ProviderKind.OPENAI, ProviderKind.COMPATIBLE -> OpenAiImageAdapter.run(
-                    http = http,
+                    http = if (cloudMode) DialoCloud.http.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).build() else http,
                     provider = provider,
                     model = sel.model,
                     apiKey = apiKey,
@@ -232,7 +242,10 @@ object ImageJobService {
         } catch (e: VfsException) {
             return billedFailure(e.message, status = "cancelled")
         }
-        if (!AiPower.isEnabled(context) || AiStore.selection(role) != sel || AiStore.apiKey(context, provider.id) == null) {
+        val modelStillAuthorized = if (cloudMode) {
+            DialoCloud.enabled(context) && DialoCloud.selection(context, role) == sel
+        } else AiStore.selection(role) == sel && AiStore.apiKey(context, provider.id) != null
+        if (!AiPower.isEnabled(context) || !modelStillAuthorized) {
             return billedFailure("AI power or image model authorization changed before saving.")
         }
         if (resolvedSourceEntry != null) {

@@ -76,11 +76,14 @@ object SecretStore {
         String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)))
     } catch (_: Throwable) { null }
 
-    fun put(ctx: Context, name: String, secret: String) {
+    fun put(ctx: Context, name: String, secret: String, durable: Boolean = false) {
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val ct = c.doFinal(secret.toByteArray())
         val v = Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
-        ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(name, v).apply()
+        val edit = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(name, v)
+        if (durable) {
+            if (!edit.commit()) throw java.io.IOException("Couldn't save the Dialo Cloud session.")
+        } else edit.apply()
     }
 
     fun get(ctx: Context, name: String): String? {

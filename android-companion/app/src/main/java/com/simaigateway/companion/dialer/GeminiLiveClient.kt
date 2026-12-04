@@ -36,6 +36,7 @@ class GeminiLiveClient(
     private val voice: String = "",
 ) {
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+    internal var managedSession: DialoCloudSession? = null
     @Volatile private var ws: WebSocket? = null
     @Volatile private var closed = false
     @Volatile var ready = false; private set
@@ -54,18 +55,30 @@ class GeminiLiveClient(
             return
         }
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-        val socket = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val cloud = managedSession
+        val request = Request.Builder()
+        val client = if (cloud == null) {
+            request.url(url)
+            http
+        } else {
+            request.url(cloud.origin.resolve("/v1/live")!!)
+                .header("Authorization", "Bearer ${cloud.accessToken}")
+            http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        }
+        val socket = client.newWebSocket(request.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (closed || !AiPower.enabled.value) webSocket.cancel() else webSocket.send(setup().toString())
             }
             override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handle(bytes.utf8())
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); finish(reason.ifBlank { null }) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish(reason.ifBlank { null })
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); finish(if (cloud == null) reason.ifBlank { null } else managedClose(code)) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+                finish(if (cloud == null) reason.ifBlank { null } else managedClose(code))
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 // Never include the request URL (it holds the key) in anything shown or logged.
                 finish(
                     when {
+                        cloud != null && response != null -> CloudHttpError(response.code).message
                         response?.code == 401 || response?.code == 403 || response?.code == 400 -> "The provider rejected the key or model."
                         t is java.net.UnknownHostException -> "Can't reach the provider."
                         else -> "The AI connection dropped."
@@ -75,6 +88,17 @@ class GeminiLiveClient(
         })
         ws = socket
         if (closed) socket.cancel()
+    }
+
+    private fun managedClose(code: Int): String? = when (code) {
+        1000 -> null
+        4401 -> "Your Dialo Cloud session ended. Sign in again."
+        4402 -> "You don't have enough Dialo Cloud credits for voice."
+        4403 -> "Dialo Cloud voice is disabled for this account."
+        4404 -> "This Dialo Cloud voice model is unavailable."
+        4409 -> "Another Dialo Cloud voice session is active."
+        4429 -> "Dialo Cloud voice usage limit reached."
+        else -> "The Dialo Cloud voice session ended ($code)."
     }
 
     private fun setup(): JSONObject {

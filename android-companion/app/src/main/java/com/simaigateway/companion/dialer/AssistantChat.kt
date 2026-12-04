@@ -115,7 +115,7 @@ private class TemporaryModelFailure : IOException("The model is busy right now. 
 object ChatClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-    private val cloudHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    private val cloudHttp = DialoCloud.http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
     private val JSON = "application/json".toMediaType()
 
     internal fun streamCloud(
@@ -124,6 +124,8 @@ object ChatClient {
         onRequest: (okhttp3.Call) -> Unit = {},
         resolveImage: ((ChatImageReference) -> ByteArray)? = null,
         onDelta: (String) -> Unit,
+        traceId: String? = null,
+        spanId: String? = null,
     ): Result<ModelOutput> {
         val request = Request.Builder().url(session.origin.resolve("/api/v1/config")!!)
             .header("Authorization", "Bearer ${session.accessToken}").build()
@@ -149,7 +151,7 @@ object ChatClient {
         val endpoint = session.origin.resolve("/v1")!!.toString()
         val provider = AiProvider("dialo-cloud", "Dialo Cloud", ProviderKind.COMPATIBLE, endpoint)
         return streamTurn(provider, session.accessToken, model, system, turns, tools,
-            onRequest, resolveImage, cloudHttp, managed = true, onDelta = onDelta)
+            onRequest, resolveImage, cloudHttp, managed = true, onDelta = onDelta, traceId = traceId, spanId = spanId)
     }
 
     fun stream(
@@ -167,6 +169,7 @@ object ChatClient {
         turns: List<Turn>, tools: List<ToolDef>, onRequest: (okhttp3.Call) -> Unit,
         resolveImage: ((ChatImageReference) -> ByteArray)?, client: OkHttpClient,
         managed: Boolean, onDelta: (String) -> Unit,
+        traceId: String? = null, spanId: String? = null,
     ): Result<ModelOutput> {
         val base = p.baseUrl.trimEnd('/')
         val gemini = p.kind == ProviderKind.GEMINI
@@ -198,8 +201,12 @@ object ChatClient {
             if (tools.isNotEmpty()) body.put("tools", JSONArray().apply {
                 tools.forEach { put(JSONObject().put("type", "function").put("function", toolJson(it, upper = false))) }
             })
-            Request.Builder().url("$base/chat/completions")
-                .header("Authorization", "Bearer $key").post(body.toString().toRequestBody(JSON)).build()
+            Request.Builder().url("$base/chat/completions").apply {
+                if (traceId != null && spanId != null) {
+                    header("X-Dialo-Trace-Id", traceId)
+                    header("X-Dialo-Parent-Span-Id", spanId)
+                }
+            }.header("Authorization", "Bearer $key").post(body.toString().toRequestBody(JSON)).build()
         }
         val call = client.newCall(req)
         if (!AiPower.track(call, call::cancel)) return Result.failure(IOException(AiPower.OFF_MESSAGE))
@@ -209,7 +216,8 @@ object ChatClient {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return Result.failure(
-                        if (resp.code in setOf(502, 503, 504)) TemporaryModelFailure()
+                        if (managed) CloudHttpError(resp.code)
+                        else if (resp.code in setOf(502, 503, 504)) TemporaryModelFailure()
                         else IOException(errorText(resp.code, resp.body?.string().orEmpty()))
                     )
                 }
@@ -524,8 +532,26 @@ object AssistantChat {
 
     private fun id() = UUID.randomUUID().toString()
 
-    /** Why the selected chat model cannot run. Also used by post-call summaries. */
+    private suspend fun <T> cloudOptional(block: suspend () -> T): T? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Why the selected assistant chat model cannot run. */
     fun notReady(ctx: Context): String? {
+        if (!AiPower.isEnabled(ctx)) return AiPower.OFF_MESSAGE
+        if (DialoCloud.enabled(ctx)) {
+            if (!DialoCloud.signedIn(ctx)) return "Sign in to Dialo Cloud in AI settings."
+            if (DialoCloud.selection(ctx, ModelRole.CHAT) == null) return "Choose a Dialo Cloud chat model in AI settings."
+            return null
+        }
+        return byokNotReady(ctx)
+    }
+
+    internal fun byokNotReady(ctx: Context): String? {
         if (!AiPower.isEnabled(ctx)) return AiPower.OFF_MESSAGE
         AiStore.init(ctx)
         val sel = AiStore.chat ?: return "Choose a chat model first."
@@ -604,8 +630,10 @@ object AssistantChat {
         fun send(ctx: Context, text: String, image: ChatImageReference? = null, file: ChatFileReference? = null): Boolean {
             val clean = text.trim()
             if ((clean.isEmpty() && image == null && file == null) || busy || status == ChatRunStatus.RUNNING || thread.run?.interrupt != null || notReady(ctx) != null) return false
-            val selection = AiStore.chat ?: return false
-            if (image != null && !supportsChatImage(AiStore.provider(selection.providerId), selection.model)) return false
+            val selection = (if (DialoCloud.enabled(ctx)) DialoCloud.selection(ctx, ModelRole.CHAT) else AiStore.chat)
+                ?: return false
+            if (image != null && !DialoCloud.managed(selection) &&
+                !supportsChatImage(AiStore.provider(selection.providerId), selection.model)) return false
             val run = ChatRun(id(), id(), ChatRunStatus.RUNNING, selection)
             val next = thread.copy(
                 messages = thread.messages + ChatMsg(role = "user", text = clean, runId = run.id, image = image, file = file),
@@ -820,9 +848,14 @@ object AssistantChat {
             }
 
             val selection = current.selection
-            val provider = AiStore.provider(selection.providerId)
-            val key = provider?.let { AiStore.apiKey(ctx, it.id) }
-            if (provider == null || key.isNullOrBlank()) {
+            val managed = DialoCloud.managed(selection)
+            if (managed != DialoCloud.enabled(ctx)) {
+                fail("Switch back to the AI mode used for this chat request to retry it.")
+                return
+            }
+            val provider = if (managed) DialoCloud.provider(selection) else AiStore.provider(selection.providerId)
+            val key = if (managed) "" else provider?.let { AiStore.apiKey(ctx, it.id) }
+            if (provider == null || key == null || (!managed && key.isBlank())) {
                 fail("Restore the model provider and key used for this request to retry it.")
                 return
             }
@@ -888,7 +921,7 @@ object AssistantChat {
                         (SystemClock.elapsedRealtime() - runStartedAt) >= MAX_RUN_DURATION_MS
                     )
                 val finalAnswerRound = state.rounds >= effectiveMaxRounds - 1 || budgetExceeded
-                val context = modelContext(provider, key, selection.model)
+                val context = modelContext(provider, key, selection.model, managed)
                 if (stopRequested) break
                 val (settings, filePrompt, freshTurns) = withContext(Dispatchers.IO) {
                     val liveSettings = vfs.getMemorySettings()
@@ -908,8 +941,8 @@ object AssistantChat {
                 do {
                     result = withContext(Dispatchers.IO) {
                         val text = StringBuilder()
-                        ChatClient.stream(provider, key, selection.model, context.system + filePrompt + GatewayBridge.directoryPrompt(GatewayBridge.registry(ctx), ToolRuntime.CHAT),
-                            freshTurns, roundTools, ::trackRequest, resolveImage = activeImage?.let { active ->
+                        val system = context.system + filePrompt + GatewayBridge.directoryPrompt(GatewayBridge.registry(ctx), ToolRuntime.CHAT)
+                        val resolveImage: ((ChatImageReference) -> ByteArray)? = activeImage?.let { active ->
                                 { ref ->
                                     if (ref != active) throw IOException("The image attachment is no longer authorized.")
                                     try {
@@ -918,12 +951,35 @@ object AssistantChat {
                                         throw IOException(e.message, e)
                                     }
                                 }
-                            }) { delta ->
+                            }
+                        val onDelta: (String) -> Unit = { delta ->
                             val snapshot = text.append(delta).toString()
                             scope.launch {
                                 if (thread.run?.attemptId == state.attemptId && streaming?.id == reply.id && !stopRequested) streaming = reply.copy(text = snapshot)
                             }
                         }
+                        if (managed) {
+                            val session = DialoCloud.session(ctx, selection)
+                            val preferences = cloudOptional { DialoCloud.preferences(session) }
+                            val spanId = if (preferences?.optBoolean("metadata_tracing_enabled") == true) id() else null
+                            val started = java.time.Instant.now().toString()
+                            if (stopRequested) return@withContext Result.failure(IOException("Request cancelled."))
+                            val turn = ChatClient.streamCloud(session, selection.model, system, freshTurns, roundTools,
+                                ::trackRequest, resolveImage, onDelta, state.id.takeIf { spanId != null }, spanId)
+                            if (spanId != null) {
+                                val span = JSONObject().put("trace_id", state.id).put("span_id", spanId)
+                                    .put("name", "android.chat.inference").put("model", selection.model)
+                                    .put("started_at", started).put("ended_at", java.time.Instant.now().toString())
+                                    .put("status", when {
+                                        stopRequested -> "cancelled"
+                                        turn.isSuccess -> "ok"
+                                        else -> "error"
+                                    })
+                                scope.launch { cloudOptional { DialoCloud.trace(session, span) } }
+                            }
+                            turn
+                        } else ChatClient.stream(provider, key, selection.model, system, freshTurns, roundTools,
+                            ::trackRequest, resolveImage, onDelta)
                     }
                     if (stopRequested || activeImage != null || result.exceptionOrNull() !is TemporaryModelFailure || retries >= 2) break
                     retries++
@@ -952,8 +1008,23 @@ object AssistantChat {
                 )
                 if (!saveRunCheckpoint(next)) return
                 if (output.calls.isEmpty()) {
-                    requestTitle(ctx)
-                    prepareSummary(ctx, provider, key, selection.model)
+                    if (managed) {
+                        val user = next.messages.lastOrNull { it.isUser && it.runId == state.id }
+                        if (state.rounds == 0 && user != null && user.image == null && user.text.isNotBlank() &&
+                            freshTurns.lastOrNull { it is Turn.User }.let { (it as? Turn.User)?.file == null }) {
+                            scope.launch {
+                                cloudOptional {
+                                    val session = DialoCloud.session(ctx, selection)
+                                    if (DialoCloud.preferences(session).optBoolean("history_enabled")) {
+                                        DialoCloud.saveExchange(session, user.text, output.text)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        requestTitle(ctx)
+                        prepareSummary(ctx, provider, key, selection.model)
+                    }
                     return
                 }
             }
@@ -1504,7 +1575,7 @@ object AssistantChat {
             }
         }
 
-        private suspend fun modelContext(provider: AiProvider, key: String, model: String): ModelContext {
+        private suspend fun modelContext(provider: AiProvider, key: String, model: String, managed: Boolean): ModelContext {
             // Conservative input target when the provider may not expose its context window.
             val historyBudget = historyBudget(provider)
             // Leave space for model instructions, tool schemas and output outside the history budget.
@@ -1537,6 +1608,7 @@ object AssistantChat {
                 }
                 return ModelContext(system, bounded)
             }
+            if (managed) return context(start, snapshot.summary)
 
             if (cut != null && turns.drop(start).sumOf(::turnSize) > historyBudget) {
                 val compacted = summarize(snapshot, start, cut, provider, key, model, ::trackRequest)

@@ -195,7 +195,7 @@ internal class DialoVoiceSession(
         }
     }
 
-    private fun connect(setup: VoiceSetup) {
+    private suspend fun connect(setup: VoiceSetup) {
         if (!AiPower.permits(setup.permit)) { fail(AiPower.OFF_MESSAGE); return }
         error = null
         mouthTarget = SakuraViseme.REST.pose
@@ -209,10 +209,24 @@ internal class DialoVoiceSession(
             return
         }
         AiStore.init(context)
-        val selection = AiStore.voice
+        val cloudMode = DialoCloud.enabled(context)
+        val selection = if (cloudMode) DialoCloud.selection(context, ModelRole.VOICE) else AiStore.voice
+        val cloud = if (cloudMode) {
+            if (selection == null) {
+                fail("Sign in and choose a Dialo Cloud voice model in AI settings.")
+                return
+            }
+            try {
+                DialoCloud.session(context, selection)
+            } catch (error: java.io.IOException) {
+                fail(error.message ?: "Dialo Cloud voice is unavailable.")
+                return
+            }
+        } else null
+        if (!armed || !AiPower.permits(setup.permit)) return
         val provider = selection?.let { AiStore.provider(it.providerId) }
         val key = provider?.let { AiStore.apiKey(context, it.id) }
-        if (selection == null || provider?.kind != ProviderKind.GEMINI || key.isNullOrBlank()) {
+        if (selection == null || (cloud == null && (provider?.kind != ProviderKind.GEMINI || key.isNullOrBlank()))) {
             fail("Choose a Gemini voice model in AI settings.")
             return
         }
@@ -256,8 +270,8 @@ internal class DialoVoiceSession(
         val tools = GatewayBridge.declarations(GatewayBridge.registry(context), ToolRuntime.VOICE, nativeTools)
         run.toolNames = tools.mapTo(mutableSetOf()) { it.name }
         run.gateway = GatewayBridge.newGateway(context, ToolRuntime.VOICE)
-        run.client = GeminiLiveClient(key, selection.model, instructions + setup.filePrompt + GatewayBridge.directoryPrompt(GatewayBridge.registry(context), ToolRuntime.VOICE),
-            tools, callbacks(run), persona.voice)
+        run.client = GeminiLiveClient(key.orEmpty(), selection.model, instructions + setup.filePrompt + GatewayBridge.directoryPrompt(GatewayBridge.registry(context), ToolRuntime.VOICE),
+            tools, callbacks(run), persona.voice).apply { managedSession = cloud }
         current = run
         phase = DialoVoicePhase.CONNECTING
         run.timeout = scope.launch {
