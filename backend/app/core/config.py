@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     environment: Environment = "local"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     database_url: SecretStr
-    database_tls: Literal["verify-full", "disable"] = "verify-full"
+    database_tls: Literal["verify-full", "require", "disable"] = "verify-full"
     db_tls_ca_file: FilePath | None = None
     db_connect_timeout: float = Field(default=5, gt=0, le=60)
     db_command_timeout: float = Field(default=15, ge=0.001, le=300)
@@ -105,14 +105,14 @@ class Settings(BaseSettings):
 
     @field_validator("database_tls")
     @classmethod
-    def require_verified_production_tls(cls, value: str, info: ValidationInfo) -> str:
-        if info.data and info.data.get("environment") == "production" and value != "verify-full":
-            raise ValueError("production requires verify-full TLS")
+    def require_encrypted_production_tls(cls, value: str, info: ValidationInfo) -> str:
+        if info.data and info.data.get("environment") == "production" and value == "disable":
+            raise ValueError("production requires encrypted TLS (verify-full or require)")
         return value
 
     @model_validator(mode="after")
     def validate_ca_policy(self) -> Self:
-        if self.db_tls_ca_file and self.database_tls == "disable":
+        if self.db_tls_ca_file and self.database_tls != "verify-full":
             raise ValueError("a database CA file requires verify-full TLS")
         return self
 
