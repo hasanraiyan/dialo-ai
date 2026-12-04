@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from typing import Annotated, cast
 
@@ -108,11 +109,25 @@ def require_role(*roles: Role) -> Callable[[Principal], Principal]:
     return verify
 
 
+_logger = logging.getLogger(__name__)
+_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"}
+
+
+def _auth_error_metadata(request: Request, status: int, code: str) -> dict[str, object]:
+    return {
+        "method": request.method if request.method in _METHODS else "OTHER",
+        "route": getattr(request.scope.get("route"), "path", None),
+        "status": status,
+        "code": code,
+    }
+
+
 def no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
-async def invalid_credential(_request: Request, _error: Exception) -> Response:
+async def invalid_credential(request: Request, _error: Exception) -> Response:
+    _logger.warning("unauthorized", extra=_auth_error_metadata(request, 401, "unauthorized"))
     return error_response(
         401,
         "unauthorized",
@@ -121,5 +136,9 @@ async def invalid_credential(_request: Request, _error: Exception) -> Response:
     )
 
 
-async def identity_unavailable(_request: Request, _error: Exception) -> Response:
+async def identity_unavailable(request: Request, _error: Exception) -> Response:
+    _logger.error(
+        "identity_unavailable",
+        extra=_auth_error_metadata(request, 503, "identity_unavailable"),
+    )
     return error_response(503, "identity_unavailable", "Identity verification is unavailable.")

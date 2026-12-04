@@ -137,6 +137,9 @@ async def test_logs_exclude_raw_urls_headers_payloads_and_exception_text(
         assert record["status"] == 500
         assert record["timestamp"]
         assert record["duration_ms"] >= 0
+        if record["event"] == "internal_error":
+            assert record["error_type"] == "RuntimeError"
+            assert any("test_http.py" in frame for frame in record["traceback"])
 
 
 async def test_request_context_is_isolated_under_concurrency(
@@ -176,3 +179,65 @@ async def test_cors_headers_are_preserved_on_unhandled_500_responses(
     assert response.status_code == 500
     assert response.headers["access-control-allow-origin"] == WEB_ORIGIN
     assert response.headers["access-control-allow-credentials"] == "true"
+
+
+async def test_validation_and_http_errors_are_logged_in_production(
+    settings: Settings, auth_settings: AuthSettings
+) -> None:
+    class Payload(BaseModel):
+        count: int
+
+    prod_app = create_app(
+        settings.model_copy(update={"environment": "production", "auth": auth_settings})
+    )
+
+    @prod_app.post("/items/{item_id}")
+    async def update_item(item_id: str, body: Payload) -> dict[str, object]:
+        if item_id == "conflict":
+            raise HTTPException(409, detail="item_conflict")
+        return {"item_id": item_id, "count": body.count}
+
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    root_logger = logging.getLogger()
+    previous_level = root_logger.level
+    root_logger.setLevel(settings.log_level)
+    root_logger.addHandler(handler)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=prod_app), base_url="http://test"
+        ) as prod_client:
+            val_res = await prod_client.post(
+                "/items/abc", json={"count": "private-bad-value"}
+            )
+            http_res = await prod_client.post("/items/conflict", json={"count": 1})
+    finally:
+        root_logger.removeHandler(handler)
+        root_logger.setLevel(previous_level)
+
+    assert val_res.status_code == 422
+    assert http_res.status_code == 409
+    assert "private-bad-value" not in stream.getvalue()
+
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    val_logs = [r for r in records if r["event"] == "validation_error"]
+    assert len(val_logs) == 1
+    assert val_logs[0]["severity"] == "WARNING"
+    assert val_logs[0]["request_id"] == val_res.headers["x-request-id"]
+    assert val_logs[0]["method"] == "POST"
+    assert val_logs[0]["route"] == "/items/{item_id}"
+    assert val_logs[0]["status"] == 422
+    assert val_logs[0]["code"] == "validation_error"
+    assert val_logs[0]["errors"][0]["loc"] == ["body", "count"]
+    assert val_logs[0]["errors"][0]["type"] == "int_parsing"
+
+    http_logs = [r for r in records if r["event"] == "http_error"]
+    assert len(http_logs) == 1
+    assert http_logs[0]["severity"] == "WARNING"
+    assert http_logs[0]["request_id"] == http_res.headers["x-request-id"]
+    assert http_logs[0]["method"] == "POST"
+    assert http_logs[0]["route"] == "/items/{item_id}"
+    assert http_logs[0]["status"] == 409
+    assert http_logs[0]["code"] == "conflict"
+    assert http_logs[0]["detail"] == "item_conflict"

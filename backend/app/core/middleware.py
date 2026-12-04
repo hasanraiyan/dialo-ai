@@ -1,4 +1,5 @@
 import logging
+import traceback
 from time import perf_counter
 from uuid import UUID, uuid4
 
@@ -59,8 +60,16 @@ class RequestMiddleware:
 
         try:
             await self.app(scope, receive, send_with_request_id)
-        except Exception:
-            _logger.error("internal_error", extra=log_metadata())
+        except Exception as exc:
+            extra: dict[str, object] = {
+                **log_metadata(),
+                "error_type": type(exc).__name__,
+                "traceback": [
+                    f"{frame.filename}:{frame.lineno} in {frame.name}"
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                ],
+            }
+            _logger.error("internal_error", extra=extra)
             if response_started:
                 raise
             response = error_response(500, "internal_error", "The request could not be completed.")
