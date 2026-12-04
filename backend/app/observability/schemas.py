@@ -3,9 +3,11 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StringConstraints,
     model_validator,
@@ -17,6 +19,7 @@ Name = Annotated[
 Label = Annotated[
     str, StringConstraints(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$")
 ]
+TraceStatus = Literal["ok", "error", "running", "cancelled", "unknown"]
 HistoryText = Annotated[str, StringConstraints(min_length=1, max_length=65_536)]
 
 
@@ -25,9 +28,9 @@ class Input(BaseModel):
 
 
 class PreferencesPatch(Input):
-    history_enabled: bool | None = None
-    metadata_tracing_enabled: bool | None = None
-    trace_content_enabled: bool | None = None
+    history_enabled: StrictBool | None = None
+    metadata_tracing_enabled: StrictBool | None = None
+    trace_content_enabled: StrictBool | None = None
 
     @model_validator(mode="after")
     def has_updates(self) -> Self:
@@ -100,7 +103,7 @@ class TraceSpanInput(Input):
     span_id: UUID
     parent_span_id: UUID | None = None
     name: Name
-    status: Literal["ok", "error", "running", "cancelled", "unknown"] = "unknown"
+    status: TraceStatus = "unknown"
     started_at: datetime | None = None
     ended_at: datetime | None = None
     model: Label | None = None
@@ -143,6 +146,11 @@ class TraceBatch(Input):
     def unique_spans(self) -> Self:
         if len({span.span_id for span in self.spans}) != len(self.spans):
             raise ValueError("Duplicate span ID in batch.")
+        by_id = {span.span_id: span for span in self.spans}
+        for span in self.spans:
+            parent = by_id.get(span.parent_span_id) if span.parent_span_id is not None else None
+            if parent is not None and parent.trace_id != span.trace_id:
+                raise ValueError("Trace parent relationships must stay within the trace.")
         parents = {span.span_id: span.parent_span_id for span in self.spans}
         for span_id in parents:
             visited: set[UUID] = set()
@@ -158,6 +166,17 @@ class TraceBatch(Input):
 class TraceIngestResult(BaseModel):
     accepted: int
     duplicates: int
+    sampled_out: int = Field(default=0, exclude_if=lambda count: count == 0)
+
+
+class TraceFilters(Input):
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=100_000)
+    from_time: AwareDatetime | None = None
+    to_time: AwareDatetime | None = None
+    model: Label | None = None
+    provider: Annotated[Label, Field(max_length=40)] | None = None
+    status: TraceStatus | None = None
 
 
 class TraceSummary(BaseModel):
@@ -176,6 +195,7 @@ class TraceSpanView(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     duration_ms: int | None
+    offset_ms: int | None
     model: str | None
     provider: str | None
     usage: dict[str, int] | None

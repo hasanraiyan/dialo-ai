@@ -3,6 +3,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import SecretStr
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import Message, Scope
 
 from app.auth.google import GoogleVerifier
@@ -39,6 +41,7 @@ from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
 from app.credits.service import Credits
 from app.main import create_app
+from app.observability import service as observability
 from app.observability.models import TraceContent, TraceSpan
 from tests.auth_fixtures import WEB_HEADERS, GoogleAuthority
 from tests.postgres_fixtures import alembic
@@ -431,6 +434,11 @@ async def test_chat_contract_with_local_tool_round_trip(
             "X-Dialo-Parent-Span-ID": str(parent_span_id),
         }
     )
+    assert (
+        await gateway.http.patch(
+            "/api/v1/preferences", json={"trace_content_enabled": True}, headers=headers
+        )
+    ).status_code == 200
     request = chat_body(model, stream=stream)
     response = await gateway.http.post(ROUTE, json=request, headers=headers)
     assert response.status_code == 200, response.text
@@ -498,6 +506,47 @@ async def test_chat_contract_with_local_tool_round_trip(
         )
         assert count == 1
 
+    # Android sends its local run after the gateway span already exists.
+    now = datetime.now(UTC)
+    ingested = await gateway.http.post(
+        "/api/v1/traces/ingest",
+        headers=headers,
+        json={
+            "spans": [
+                {
+                    "trace_id": str(trace_id),
+                    "span_id": str(parent_span_id),
+                    "name": "agent.run",
+                    "status": "ok",
+                    "started_at": (now - timedelta(seconds=2)).isoformat(),
+                    "ended_at": now.isoformat(),
+                    "usage": {"output_token": 999999},
+                }
+            ]
+        },
+    )
+    assert ingested.json() == {"accepted": 1, "duplicates": 0}
+    tree = (await gateway.http.get(f"/api/v1/traces/{trace_id}", headers=headers)).json()
+    assert tree["partial"] is False
+    by_id = {item["span_id"]: item for item in tree["spans"]}
+    assert by_id[str(backend_span_id)]["parent_span_id"] == str(parent_span_id)
+    assert by_id[str(parent_span_id)]["duration_ms"] == 2000
+    assert by_id[str(parent_span_id)]["offset_ms"] == 0
+    listed = await gateway.http.get(
+        "/api/v1/traces",
+        headers=headers,
+        params={"model": model, "provider": adapter, "status": "ok"},
+    )
+    assert listed.status_code == 200, listed.text
+    assert [(row["trace_id"], row["span_count"]) for row in listed.json()] == [(str(trace_id), 2)]
+    filtered = await gateway.http.get(
+        "/api/v1/traces", headers=headers, params={"model": model, "status": "error"}
+    )
+    assert filtered.json() == []
+    async with gateway.credits.sessions() as db:
+        reservation = await db.get(Reservation, identifier)
+        assert reservation and reservation.charged == 13_000
+
     request["messages"] += [
         {"role": "assistant", "content": "Looking.", "tool_calls": [call]},
         {"role": "tool", "tool_call_id": call["id"], "content": '{"found":true}'},
@@ -507,6 +556,29 @@ async def test_chat_contract_with_local_tool_round_trip(
     follow_up = await gateway.http.post(ROUTE, json=request, headers=headers)
     assert follow_up.status_code == 200, follow_up.text
     assert follow_up.json()["choices"][0]["message"]["content"] == "Found."
+
+
+async def test_trace_storage_failure_does_not_affect_inference_or_settlement(
+    gateway: App,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = f"outage-{new_uuid7()}"
+    await seed(gateway, model, "openai")
+    headers, _ = await gateway.sign_in()
+    failed_write = asyncio.Event()
+
+    async def unavailable(*_args: object, **_kwargs: object) -> None:
+        failed_write.set()
+        raise SQLAlchemyError("test-only trace storage failure")
+
+    monkeypatch.setattr(observability, "_lock_active_owner", unavailable)
+    response = await gateway.http.post(ROUTE, headers=headers, json=chat_body(model))
+    assert response.status_code == 200
+    await asyncio.wait_for(failed_write.wait(), 1)
+    identifier = UUID(response.headers["X-Dialo-Inference-ID"])
+    async with gateway.credits.sessions() as db:
+        reservation = await db.get(Reservation, identifier)
+        assert reservation and reservation.state == "settled" and reservation.charged == 13_000
 
 
 async def test_denied_requests_never_invoke_upstream(gateway: App) -> None:

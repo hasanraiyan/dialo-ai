@@ -2,13 +2,16 @@ import asyncio
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, case, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth.models import User
+from app.auth.types import AccountStatus, InvalidCredential
 from app.core.identifiers import new_uuid7
 from app.observability.models import (
     Conversation,
@@ -27,22 +30,47 @@ from app.observability.schemas import (
     PreferencesPatch,
     PreferencesView,
     TraceBatch,
+    TraceFilters,
     TraceSpanView,
     TraceView,
 )
 
 _LOG = logging.getLogger(__name__)
 _SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b(api[ _-]?key|access[_-]?token|refresh[_-]?token|password|secret|otp|"
-    r"verification[_ ]?code)\b(\s*[:=]\s*)[^\s,;]+"
+    r"""(?ix)\b(api[ _-]?key|access[_ -]?token|refresh[_ -]?token|password|secret|otp|
+    verification[_ -]?code|one[ -]time[ -](?:code|password))["']?
+    (?:\s*[:=]\s*|\s+is\s+|\s+(?=\d{4,8}\b))
+    (?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+_TOKEN = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{35}|"
+    r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"
+)
+_MAX_PENDING_BACKEND_SPANS = 16
 _TRACE_TASKS: set[asyncio.Task[None]] = set()
 
 
 def redact(text: str) -> str:
     text = _BEARER.sub("Bearer [REDACTED]", text)
-    return _SECRET_ASSIGNMENT.sub(r"\1\2[REDACTED]", text)
+    text = _TOKEN.sub("[REDACTED]", text)
+    return _SECRET_ASSIGNMENT.sub(r"\1=[REDACTED]", text).replace("\x00", "")
+
+
+async def _lock_active_owner(db: AsyncSession, user_id: UUID, *, nowait: bool = False) -> None:
+    # Account erasure takes the same row lock before changing status and removing records.
+    status = await db.scalar(
+        select(User.status).where(User.id == user_id).with_for_update(nowait=nowait)
+    )
+    if status != AccountStatus.ACTIVE:
+        raise InvalidCredential
+
+
+def _sampled(user_id: UUID, trace_id: UUID, sample_rate: float) -> bool:
+    if sample_rate == 1:
+        return True
+    digest = sha256(user_id.bytes + trace_id.bytes).digest()
+    return int.from_bytes(digest[:8]) < int(sample_rate * 2**64)
 
 
 def parse_trace_context(
@@ -89,6 +117,7 @@ async def update_preferences(
     history_days: int,
     trace_days: int,
 ) -> PreferencesView:
+    await _lock_active_owner(db, user_id)
     now = datetime.now(UTC)
     if patch.history_enabled is not None:
         await db.execute(
@@ -152,6 +181,7 @@ async def create_conversation(
     payload: ConversationCreate,
     retention_days: int,
 ) -> ConversationView | None:
+    await _lock_active_owner(db, user_id)
     preference = await db.get(ConversationPreference, user_id)
     if preference is None or not preference.history_enabled:
         return None
@@ -170,12 +200,14 @@ async def create_conversation(
             conversation_id=conversation.id,
             position=index,
             role=message.role,
-            content=redact(message.content),
+            content=redact(message.content).encode()[:65_536].decode(errors="ignore")
+            or "[REDACTED]",
             created_at=now,
         )
         for index, message in enumerate(payload.messages)
     ]
     db.add(conversation)
+    await db.flush()
     db.add_all(messages)
     await db.commit()
     return ConversationView(
@@ -245,17 +277,23 @@ async def ingest_spans(
     user_id: UUID,
     payload: TraceBatch,
     trace_retention_days: int,
-) -> tuple[int, int, bool]:
+    sample_rate: float,
+) -> tuple[int, int, int, bool]:
+    await _lock_active_owner(db, user_id)
     preference = await db.get(TracePreference, user_id)
     if preference is not None and not preference.metadata_enabled:
-        return 0, 0, False
+        return 0, 0, 0, False
 
     now = datetime.now(UTC)
     expires_at = now + timedelta(days=trace_retention_days)
     rows = []
     contents = []
     content_enabled = preference is not None and preference.content_enabled
+    sampled_out = 0
     for item in payload.spans:
+        if not _sampled(user_id, item.trace_id, sample_rate):
+            sampled_out += 1
+            continue
         skewed = (
             item.started_at is not None
             and item.ended_at is not None
@@ -293,6 +331,8 @@ async def ingest_spans(
                     "expires_at": expires_at,
                 }
             )
+    if not rows:
+        return 0, 0, sampled_out, True
     inserted = await db.execute(
         insert(TraceSpan)
         .values(rows)
@@ -300,31 +340,37 @@ async def ingest_spans(
         .returning(TraceSpan.id)
     )
     accepted_ids = set(inserted.scalars().all())
-    if contents and accepted_ids:
+    accepted_contents = [row for row in contents if row["span_id"] in accepted_ids]
+    if accepted_contents:
         await db.execute(
             insert(TraceContent)
-            .values([row for row in contents if row["span_id"] in accepted_ids])
+            .values(accepted_contents)
             .on_conflict_do_nothing(index_elements=[TraceContent.user_id, TraceContent.span_id])
         )
     await db.commit()
     accepted = len(accepted_ids)
-    return accepted, len(rows) - accepted, True
+    return accepted, len(rows) - accepted, sampled_out, True
 
 
-def _span_view(span: TraceSpan, known_ids: set[UUID]) -> TraceSpanView:
+def _span_view(
+    span: TraceSpan, parent_id: UUID | None, first_start: datetime | None
+) -> TraceSpanView:
     duration = None
     if span.started_at is not None and span.ended_at is not None and not span.clock_skewed:
         duration = int((span.ended_at - span.started_at).total_seconds() * 1000)
-    missing_parent = span.parent_span_id is not None and span.parent_span_id not in known_ids
+    missing_parent = span.parent_span_id is not None and parent_id is None
     return TraceSpanView(
         span_id=span.id,
-        parent_span_id=span.parent_span_id,
+        parent_span_id=parent_id,
         source=span.source,
         name=span.name,
         status=span.status,
         started_at=span.started_at,
         ended_at=span.ended_at,
         duration_ms=duration,
+        offset_ms=int((span.started_at - first_start).total_seconds() * 1000)
+        if span.started_at is not None and first_start is not None
+        else None,
         model=span.model,
         provider=span.provider,
         usage=span.usage,
@@ -336,42 +382,40 @@ def _span_view(span: TraceSpan, known_ids: set[UUID]) -> TraceSpanView:
 
 
 async def list_traces(
-    db: AsyncSession, user_id: UUID, now: datetime, limit: int, offset: int
+    db: AsyncSession, user_id: UUID, now: datetime, filters: TraceFilters
 ) -> list[dict[str, object]]:
     updated = func.max(TraceSpan.created_at).label("updated_at")
     count = func.count(TraceSpan.id).label("span_count")
-    has_error = func.bool_or(TraceSpan.status == "error").label("has_error")
-    is_running = func.bool_or(TraceSpan.status == "running").label("is_running")
-    is_cancelled = func.bool_or(TraceSpan.status == "cancelled").label("is_cancelled")
-    all_ok = func.bool_and(TraceSpan.status == "ok").label("all_ok")
-    rows = await db.execute(
-        select(TraceSpan.trace_id, updated, count, has_error, is_running, is_cancelled, all_ok)
+    status = case(
+        (func.bool_or(TraceSpan.status == "error"), "error"),
+        (func.bool_or(TraceSpan.status == "running"), "running"),
+        (func.bool_or(TraceSpan.status == "cancelled"), "cancelled"),
+        (func.bool_and(TraceSpan.status == "ok"), "ok"),
+        else_="unknown",
+    ).label("status")
+    query = (
+        select(TraceSpan.trace_id, updated, count, status)
         .where(TraceSpan.user_id == user_id, TraceSpan.expires_at > now)
         .group_by(TraceSpan.trace_id)
         .order_by(updated.desc(), TraceSpan.trace_id.desc())
-        .limit(limit)
-        .offset(offset)
+        .limit(filters.limit)
+        .offset(filters.offset)
     )
-    return [
-        {
-            "trace_id": trace_id,
-            "updated_at": updated_at,
-            "span_count": span_count,
-            "status": status,
-        }
-        for trace_id, updated_at, span_count, has_error, is_running, is_cancelled, all_ok in rows
-        for status in [
-            "error"
-            if has_error
-            else "running"
-            if is_running
-            else "cancelled"
-            if is_cancelled
-            else "ok"
-            if all_ok
-            else "unknown"
-        ]
-    ]
+    if filters.from_time is not None:
+        query = query.having(updated >= filters.from_time)
+    if filters.to_time is not None:
+        query = query.having(updated < filters.to_time)
+    if filters.status is not None:
+        query = query.having(status == filters.status)
+    labels = []
+    if filters.model is not None:
+        labels.append(TraceSpan.model == filters.model)
+    if filters.provider is not None:
+        labels.append(TraceSpan.provider == filters.provider)
+    if labels:
+        query = query.having(func.bool_or(and_(*labels)))
+    rows = await db.execute(query)
+    return [dict(row) for row in rows.mappings()]
 
 
 async def get_trace(
@@ -390,7 +434,22 @@ async def get_trace(
     if not spans:
         return None
     known_ids = {span.id for span in spans}
-    views = [_span_view(span, known_ids) for span in spans]
+    parents = {
+        span.id: span.parent_span_id if span.parent_span_id in known_ids else None for span in spans
+    }
+    # A cycle may be assembled across separate uploads, including on older data.
+    visited: set[UUID] = set()
+    for span_id in parents:
+        path: set[UUID] = set()
+        current: UUID | None = span_id
+        while current is not None and current not in visited and current not in path:
+            path.add(current)
+            current = parents[current]
+        if current in path:
+            parents[current] = None
+        visited.update(path)
+    first_start = next((span.started_at for span in spans if span.started_at is not None), None)
+    views = [_span_view(span, parents[span.id], first_start) for span in spans]
     return TraceView(
         trace_id=trace_id,
         partial=any(span.partial for span in views),
@@ -433,9 +492,14 @@ async def access_trace_content(
     reason: str,
     now: datetime,
 ) -> list[dict[str, object]] | None:
+    try:
+        await _lock_active_owner(db, owner_id)
+    except InvalidCredential:
+        return None
     spans = await db.scalars(
         select(TraceSpan).where(
             TraceSpan.user_id == owner_id,
+            TraceSpan.source == "android",
             TraceSpan.trace_id == trace_id,
             TraceSpan.expires_at > now,
         )
@@ -487,11 +551,11 @@ async def record_backend_span(
     usage: dict[str, int] | None,
     error_code: str | None,
     retention_days: int,
-    content: str | None = None,
     correlation_id: UUID | None = None,
 ) -> None:
     try:
-        async with sessions() as db:
+        async with asyncio.timeout(2), sessions() as db:
+            await _lock_active_owner(db, user_id, nowait=True)
             preference = await db.get(TracePreference, user_id)
             if preference is not None and not preference.metadata_enabled:
                 return
@@ -518,17 +582,9 @@ async def record_backend_span(
                     expires_at=expires_at,
                 )
             )
-            if preference is not None and preference.content_enabled and content:
-                db.add(
-                    TraceContent(
-                        user_id=user_id,
-                        span_id=span_id,
-                        redacted_content=redact(content[:4096]),
-                        created_at=ended_at,
-                        expires_at=expires_at,
-                    )
-                )
             await db.commit()
+    except InvalidCredential:
+        return
     except (SQLAlchemyError, OSError, TimeoutError):
         _LOG.warning("trace_backend_span_write_failed", extra={"trace_id": str(trace_id)})
 
@@ -548,9 +604,14 @@ def schedule_backend_span(
     usage: dict[str, int] | None,
     error_code: str | None,
     retention_days: int,
-    content: str | None = None,
     correlation_id: UUID | None = None,
+    *,
+    sample_rate: float = 1,
 ) -> None:
+    if len(_TRACE_TASKS) >= _MAX_PENDING_BACKEND_SPANS or not _sampled(
+        user_id, trace_id, sample_rate
+    ):
+        return
     task = asyncio.create_task(
         record_backend_span(
             sessions,
@@ -567,7 +628,6 @@ def schedule_backend_span(
             usage,
             error_code,
             retention_days,
-            content,
             correlation_id,
         )
     )

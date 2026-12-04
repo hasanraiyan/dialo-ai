@@ -353,6 +353,8 @@ async def chat(request: Request, db: Db) -> Response:
             trace_id,
             parent_span_id,
             request.app.state.trace_retention_days,
+            request.app.state.trace_sample_rate,
+            request.app.state.trace_sessions,
         )
     except (
         HTTPException,

@@ -60,3 +60,11 @@ def test_invalid_trace_context_is_replaced_without_rejecting_request():
     trace_id, parent_id = parse_trace_context(["invalid"], ["also-invalid"])
     assert trace_id.version == 7
     assert parent_id is None
+
+
+def test_redaction_covers_quoted_assignments_token_shapes_and_otp_phrases():
+    text = '{"password": "two words"}; your verification code is 592704; sk-project-ABCDEFGHIJKLMN'
+    redacted = redact(text)
+    assert "two words" not in redacted
+    assert "592704" not in redacted
+    assert "sk-project" not in redacted

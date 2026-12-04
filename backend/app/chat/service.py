@@ -11,6 +11,7 @@ from uuid import UUID
 from anyio import CancelScope
 from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.service import Principal
 from app.auth.types import Client, InvalidCredential
@@ -128,6 +129,8 @@ class Flight:
         parent_span_id: UUID | None,
         provider: str,
         trace_retention_days: int,
+        trace_sample_rate: float,
+        trace_sessions: async_sessionmaker[AsyncSession],
     ) -> None:
         self.credits = credits
         self.user_id = user_id
@@ -144,6 +147,8 @@ class Flight:
         self.parent_span_id = parent_span_id
         self.provider = provider
         self.trace_retention_days = trace_retention_days
+        self.trace_sample_rate = trace_sample_rate
+        self.trace_sessions = trace_sessions
         self.started_at = datetime.now(UTC)
         self.error_code: str | None = None
         self.result = TurnResult({tool.name for tool in request.tools})
@@ -222,7 +227,7 @@ class Flight:
                 await self._finalize(started, success)
             finally:
                 schedule_backend_span(
-                    self.credits.sessions,
+                    self.trace_sessions,
                     self.user_id,
                     self.trace_id,
                     self.backend_span_id,
@@ -238,18 +243,9 @@ class Flight:
                     else None,
                     self.error_code if not success else None,
                     self.trace_retention_days,
-                    self._trace_content(),
                     self.id,
+                    sample_rate=self.trace_sample_rate,
                 )
-
-    def _trace_content(self) -> str:
-        parts = [
-            f"user: {message.text}"
-            for message in self.request.messages
-            if message.role == "user" and message.text
-        ]
-        parts.extend(f"assistant: {part}" for part in self.result.parts if part)
-        return "\n".join(parts)
 
     async def _finalize(self, started: bool, success: bool) -> None:
         try:
@@ -321,6 +317,8 @@ async def prepare(
     trace_id: UUID,
     parent_span_id: UUID | None,
     trace_retention_days: int,
+    trace_sample_rate: float,
+    trace_sessions: async_sessionmaker[AsyncSession],
 ) -> Flight:
     if principal.session.client != Client.ANDROID:
         raise CreditError("chat_entitlement_required")
@@ -378,4 +376,6 @@ async def prepare(
         parent_span_id,
         provider_name,
         trace_retention_days,
+        trace_sample_rate,
+        trace_sessions,
     )
