@@ -63,8 +63,12 @@ async def ledger(
 ) -> AsyncIterator[tuple[Credits, Credits, Principal, UUID, UUID]]:
     alembic(integration_settings, "downgrade", "base")
     alembic(integration_settings, "upgrade", "head")
-    database = Database(integration_settings)
-    replica = Database(integration_settings)
+    # Exercise wallet and policy contention without the timeout test's subsecond deadline.
+    financial_settings = integration_settings.model_copy(
+        update={"db_connect_timeout": 5, "db_command_timeout": 5, "db_lock_timeout": 4}
+    )
+    database = Database(financial_settings)
+    replica = Database(financial_settings)
     http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
     catalogue = Catalogue(http, MemorySecrets(), {"mock": LiveMock})
     config = CreditSettings()

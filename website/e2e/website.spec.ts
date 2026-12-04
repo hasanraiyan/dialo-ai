@@ -415,7 +415,10 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
   const capSaved = page.waitForResponse((response) => response.url() === api + "/api/v1/admin/settings" && response.request().method() === "PATCH");
   await perform(page, "Save runtime settings", "Authorize isolated fixture spend");
   expect((await capSaved).ok()).toBe(true);
-  await expect(page.getByRole("region", { name: "Billing policy audit history" }).getByText("Authorize isolated fixture spend")).toBeVisible();
+  const policyAudit = page.getByRole("region", { name: "Billing policy audit history" });
+  const change = policyAudit.getByRole("row").filter({ hasText: provider });
+  await expect(change.getByText("Authorize isolated fixture spend")).toBeVisible();
+  await expectResponsive(page);
 
   await page.goto("/admin/providers");
   const providerRow = page.getByRole("row").filter({ hasText: provider });
