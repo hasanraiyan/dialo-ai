@@ -1,11 +1,13 @@
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.catalogue.schemas import Capability, PublicID
 from app.control.models import RuntimeConfig
-from app.credits.config import Cap, CreditSettings
+from app.credits.config import MAX_SUBUNITS, Cap
+from app.credits.errors import CreditError
 
 RetentionDays = Annotated[StrictInt, Field(ge=1, le=3650)]
 LiveSeconds = Annotated[StrictInt, Field(ge=1, le=480)]
@@ -24,10 +26,10 @@ class Settings(BaseModel):
     trace_retention_days: RetentionDays
     live_session_seconds: LiveSeconds
 
-    def credit_settings(self, defaults: CreditSettings) -> CreditSettings:
-        return CreditSettings.model_validate(
-            defaults.model_dump() | self.model_dump(include=set(CreditSettings.model_fields))
-        )
+
+class StarterSettings(BaseModel):
+    amount_microcredits: Annotated[StrictInt, Field(ge=0, le=MAX_SUBUNITS)]
+    expiry_days: RetentionDays | None
 
 
 class Flags(BaseModel):
@@ -48,27 +50,45 @@ class Flags(BaseModel):
 
 
 class Policy(BaseModel):
-    version: int = 0
+    version: Annotated[StrictInt, Field(ge=0)]
     settings: Settings
-    flags: Flags = Flags()
+    flags: Flags
+    starter: StarterSettings
+
+
+class PolicyUnavailable(CreditError):
+    def __init__(self) -> None:
+        super().__init__("billing_policy_unavailable")
+
+
+def policy_from_row(row: RuntimeConfig) -> Policy:
+    try:
+        return Policy(
+            version=row.version,
+            settings=Settings.model_validate(row.settings),
+            flags=Flags.model_validate(row.flags),
+            starter=StarterSettings(
+                amount_microcredits=row.starter_microcredits, expiry_days=row.starter_expiry_days
+            ),
+        )
+    except ValidationError:
+        raise PolicyUnavailable() from None
 
 
 async def current_policy(
     db: AsyncSession,
-    defaults: Settings,
     *,
     lock: bool = False,
 ) -> Policy:
-    row = await db.get(
-        RuntimeConfig,
-        1,
-        populate_existing=True,
-        with_for_update={"read": True} if lock else None,
-    )
+    try:
+        row = await db.get(
+            RuntimeConfig,
+            1,
+            populate_existing=True,
+            with_for_update={"read": True} if lock else None,
+        )
+    except (SQLAlchemyError, TimeoutError, OSError):
+        raise PolicyUnavailable() from None
     if row is None:
-        return Policy(settings=defaults)
-    return Policy(
-        version=row.version,
-        settings=Settings.model_validate(defaults.model_dump() | row.settings),
-        flags=Flags.model_validate(row.flags),
-    )
+        raise PolicyUnavailable()
+    return policy_from_row(row)

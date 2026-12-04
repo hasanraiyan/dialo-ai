@@ -8,14 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.accounts import AccountHooks
 from app.auth.service import Principal
 from app.auth.types import Role
+from app.control.policy import current_policy
 from app.core.identifiers import new_uuid7
-from app.credits.config import MAX_SUBUNITS, CreditSettings
+from app.credits.config import MAX_SUBUNITS
+from app.credits.errors import CreditError as CreditError
 from app.credits.models import CreditTransaction, Grant, StarterPolicy, Wallet
 from app.observability.service import erase_user_records
-
-
-class CreditError(Exception):
-    pass
 
 
 async def clock(db: AsyncSession) -> datetime:
@@ -190,11 +188,11 @@ async def configure_starter(
 
 
 class CreditAccountHooks(AccountHooks):
-    def __init__(self, config: CreditSettings, downstream: AccountHooks | None = None) -> None:
-        self.config = config
+    def __init__(self, downstream: AccountHooks | None = None) -> None:
         self.downstream = downstream
 
     async def initialize(self, db: AsyncSession, user_id: UUID) -> None:
+        starter = (await current_policy(db, lock=True)).starter
         wallet = await lock_wallet(db, user_id)
         existing = await db.scalar(
             select(CreditTransaction.id).where(
@@ -203,16 +201,12 @@ class CreditAccountHooks(AccountHooks):
         )
         if existing is None:
             now = await clock(db)
-            policy = await db.scalar(
-                select(StarterPolicy).order_by(StarterPolicy.id.desc()).limit(1)
-            )
-            days = policy.expiry_days if policy else self.config.starter_expiry_days
-            amount = policy.amount if policy else self.config.starter_microcredits
+            days = starter.expiry_days
             await grant(
                 db,
                 wallet,
                 now,
-                amount,
+                starter.amount_microcredits,
                 "starter",
                 expires_at=now + timedelta(days=days) if days else None,
             )

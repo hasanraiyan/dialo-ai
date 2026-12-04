@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.http import Auth, Current, Db, check_transport, no_store, require_role
@@ -27,7 +27,7 @@ from app.chat.schemas import Completion, Turn
 from app.chat.service import prepare
 from app.control.audit import audit
 from app.control.models import AuditEvent, RuntimeConfig
-from app.control.policy import Flags, current_policy
+from app.control.policy import Policy, PolicyUnavailable, current_policy, policy_from_row
 from app.control.schemas import (
     Adjustment,
     AdminPolicy,
@@ -61,8 +61,9 @@ from app.control.schemas import (
     UsageView,
     UserView,
 )
+from app.core.errors import ErrorEnvelope
 from app.core.identifiers import new_uuid7
-from app.credits.models import Budget, CreditTransaction, Reservation, StarterPolicy, Wallet
+from app.credits.models import Budget, CreditTransaction, Reservation, Wallet
 from app.credits.service import Credits
 from app.credits.wallet import CreditError, adjust, configure_starter
 from app.observability.models import Conversation, TraceSpan
@@ -109,30 +110,31 @@ def record(
 
 
 async def config_row(db: AsyncSession) -> RuntimeConfig:
-    row = await db.get(RuntimeConfig, 1, with_for_update=True, populate_existing=True)
+    try:
+        row = await db.get(RuntimeConfig, 1, with_for_update=True, populate_existing=True)
+    except (SQLAlchemyError, TimeoutError, OSError):
+        raise PolicyUnavailable() from None
     if row is None:
-        raise HTTPException(503)
+        raise PolicyUnavailable()
     return row
 
 
-async def admin_policy(request: Request, db: AsyncSession) -> AdminPolicy:
-    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
-    latest = await db.scalar(select(StarterPolicy).order_by(StarterPolicy.id.desc()).limit(1))
-    defaults = request.app.state.credits.config
-    starter_amount = latest.amount if latest else defaults.starter_microcredits
+def admin_policy(policy: Policy) -> AdminPolicy:
     return AdminPolicy(
-        **policy.model_dump(),
+        version=policy.version,
+        settings=policy.settings,
+        flags=policy.flags,
         starter=StarterView(
-            amount_microcredits=starter_amount,
-            amount_microcredits_exact=str(starter_amount),
-            expiry_days=latest.expiry_days if latest else defaults.starter_expiry_days,
+            amount_microcredits=policy.starter.amount_microcredits,
+            amount_microcredits_exact=str(policy.starter.amount_microcredits),
+            expiry_days=policy.starter.expiry_days,
         ),
     )
 
 
 @config_router.get("/config")
-async def client_config(request: Request, principal: Current, db: Db) -> ClientConfig:
-    policy = await current_policy(db, request.app.state.control_defaults)
+async def client_config(principal: Current, db: Db) -> ClientConfig:
+    policy = await current_policy(db)
     return ClientConfig(
         version=policy.version,
         flags=policy.flags,
@@ -169,13 +171,12 @@ async def overview(actor: Operator, db: Db) -> Overview:
 
 @router.get("/spend")
 async def spend(
-    request: Request,
     actor: Operator,
     db: Db,
     limit: Size = 50,
     offset: Offset = 0,
 ) -> list[SpendView]:
-    policy = await current_policy(db, request.app.state.control_defaults)
+    policy = await current_policy(db)
     caps = policy.settings.provider_caps_usd
     rows = await db.scalars(select(Budget).order_by(Budget.scope).offset(offset).limit(limit))
     return [
@@ -738,16 +739,19 @@ async def test_model(
             min(request.app.state.chat_timeout, 30),
             inference_id,
             None,
-            request.app.state.trace_retention_days,
             request.app.state.trace_sample_rate,
             request.app.state.trace_sessions,
             preview=True,
             inference_id=inference_id,
         )
+    except PolicyUnavailable:
+        raise
     except (CredentialUnavailable, ModelUnavailable, CreditError):
         raise HTTPException(422) from None
     try:
         await flight.complete()
+    except PolicyUnavailable:
+        raise
     except (ProviderError, CreditError):
         return ModelTestView(
             inference_id=inference_id, status="failed", usage=flight.result.usage or {}
@@ -1000,12 +1004,21 @@ async def reconcile(
     return Settlement(charged_microcredits=amount)
 
 
-@router.get("/settings")
-async def read_settings(request: Request, actor: SuperAdmin, db: Db) -> AdminPolicy:
-    return await admin_policy(request, db)
+@router.get(
+    "/settings",
+    responses={503: {"model": ErrorEnvelope, "description": "Runtime policy unavailable"}},
+)
+async def read_settings(actor: SuperAdmin, db: Db) -> AdminPolicy:
+    return admin_policy(await current_policy(db))
 
 
-@router.patch("/settings")
+@router.patch(
+    "/settings",
+    responses={
+        409: {"model": ErrorEnvelope, "description": "Stale policy version"},
+        503: {"model": ErrorEnvelope, "description": "Runtime policy unavailable"},
+    },
+)
 async def change_settings(
     body: SettingsWrite,
     request: Request,
@@ -1013,12 +1026,10 @@ async def change_settings(
     db: Db,
 ) -> AdminPolicy:
     row = await config_row(db)
-    await lock_actor(db, actor)
-    if actor.user.role != Role.SUPER_ADMIN:
-        raise HTTPException(403)
+    await lock_actor(db, actor, super_admin=True)
     if row.version != body.version:
         raise HTTPException(409, detail="config_version_conflict")
-    before = await admin_policy(request, db)
+    before = policy_from_row(row)
     if body.settings is not None:
         providers = set(await db.scalars(select(Provider.id)))
         if body.settings.provider_caps_usd.keys() - providers:
@@ -1037,7 +1048,9 @@ async def change_settings(
                     update(table).where(table.expires_at > cutoff).values(expires_at=cutoff)
                 )
         row.settings = body.settings.model_dump(mode="json")
-    if body.starter is not None:
+    if body.starter is not None and body.starter.model_dump() != before.starter.model_dump():
+        row.starter_microcredits = body.starter.amount_microcredits
+        row.starter_expiry_days = body.starter.expiry_days
         await configure_starter(
             db,
             actor,
@@ -1046,6 +1059,13 @@ async def change_settings(
             redact(body.reason),
         )
     row.version += 1
+    after = policy_from_row(row)
+    old_settings = before.settings.model_dump(mode="json")
+    new_settings = after.settings.model_dump(mode="json")
+    changed = [field for field in old_settings if old_settings[field] != new_settings[field]]
+    if before.starter != after.starter:
+        changed.append("starter")
+    old_caps, new_caps = before.settings.provider_caps_usd, after.settings.provider_caps_usd
     record(
         db,
         request,
@@ -1055,23 +1075,26 @@ async def change_settings(
         body.reason,
         {
             "version": row.version,
-            "before": before.settings.model_dump(mode="json"),
-            "after": row.settings,
-            "starter_before": before.starter.model_dump(
-                mode="json", exclude={"amount_microcredits_exact"}
-            ),
-            "starter_after": (body.starter or before.starter).model_dump(
-                mode="json", exclude={"amount_microcredits_exact"}
+            "previous_version": before.version,
+            "before": old_settings,
+            "after": new_settings,
+            "starter_before": before.starter.model_dump(mode="json"),
+            "starter_after": after.starter.model_dump(mode="json"),
+            "changed_fields": changed,
+            "changed_provider_ids": sorted(
+                key
+                for key in old_caps.keys() | new_caps.keys()
+                if old_caps.get(key) != new_caps.get(key)
             ),
         },
     )
     await db.commit()
-    return await admin_policy(request, db)
+    return admin_policy(after)
 
 
 @router.get("/flags")
-async def read_flags(request: Request, actor: SuperAdmin, db: Db) -> ClientConfig:
-    return await client_config(request, actor, db)
+async def read_flags(actor: SuperAdmin, db: Db) -> ClientConfig:
+    return await client_config(actor, db)
 
 
 @router.put("/flags")
@@ -1087,7 +1110,7 @@ async def change_flags(
         raise HTTPException(403)
     if row.version != body.version:
         raise HTTPException(409, detail="config_version_conflict")
-    previous = Flags.model_validate(row.flags)
+    previous = policy_from_row(row).flags
     row.flags = body.flags.model_dump()
     row.version += 1
     record(
@@ -1104,7 +1127,7 @@ async def change_flags(
         },
     )
     await db.commit()
-    return await client_config(request, actor, db)
+    return await client_config(actor, db)
 
 
 @router.post("/users/{user_id}/traces/search")
@@ -1158,10 +1181,13 @@ async def audit_history(
     limit: Size = 50,
     offset: Offset = 0,
     actor_id: UUID | None = None,
+    action: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ) -> list[AuditView]:
     query = select(AuditEvent)
     if actor_id is not None:
         query = query.where(AuditEvent.actor_id == actor_id)
+    if action is not None:
+        query = query.where(AuditEvent.action == action)
     rows = await db.scalars(
         query.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
         .offset(offset)

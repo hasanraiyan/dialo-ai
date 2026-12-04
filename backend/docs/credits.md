@@ -1,6 +1,6 @@
 # Dialo Credits
 
-Apply migration `0004_credits`. A wallet uses integer microcredits, with 1,000,000
+Run `python -m alembic upgrade head` from `backend/`. A wallet uses integer microcredits, with 1,000,000
 microcredits per credit. The public API returns those integers as decimal strings
 to preserve precision in JavaScript. Usage sums the pinned rates across all units
 and rounds up once to the next microcredit. Provider spend uses exact USD decimals
@@ -13,26 +13,35 @@ quote up to catalogue precision before publishing.
 
 ## Policy and operations
 
-Set the same `DIALO_CREDITS__...` configuration on every API instance.
+Open **Admin → Settings & flags → Credit and billing policy** as a Super Admin.
+PostgreSQL's `runtime_config` row defines the effective policy across replicas.
+Settings and flags share an optimistic version. Save with an audit reason and
+review the latest version after a conflict. Missing or invalid policy blocks new
+grants and managed inference. An existing session can still inspect its wallet.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `STARTER_MICROCREDITS` | 0 | Initial grant for new users |
-| `STARTER_EXPIRY_DAYS` | None | Optional expiry for the initial grant |
-| `USER_REQUESTS_PER_MINUTE` | 60 | Per-account UTC fixed window |
-| `MODEL_REQUESTS_PER_MINUTE` | 600 | Shared per-model UTC fixed window |
-| `CAPABILITY_REQUESTS_PER_MINUTE` | 300 | Shared per-capability UTC fixed window |
-| `GLOBAL_CAP_USD` | 0 | Cumulative global provider spend cap |
-| `PROVIDER_CAPS_USD` | Empty | JSON map of provider ID to cumulative USD cap |
-| `RECONCILIATION_GRACE_SECONDS` | 300 | Allowance after the hard inference deadline for an authoritative result |
-| `RECOVERY_INTERVAL` | 30 | Seconds between stale-hold recovery passes |
+| Starter microcredits | 0 | One initial grant for a new user |
+| Starter expiry days | None | Optional expiry 1–3,650 days from grant time |
+| User requests per minute | 60 | Per-account UTC fixed window |
+| Model requests per minute | 600 | Shared per-model UTC fixed window |
+| Capability requests per minute | 300 | Shared per-capability UTC fixed window |
+| Global USD cap | 0 | Cumulative global provider spend cap |
+| Provider USD caps | Empty | Cumulative cap for each configured provider ID |
 
-Both positive caps must be configured before authorizing a request. A cap accounts
-for settled provider costs, active holds and unreconciled provider exposure.
-Caps are cumulative. Raising them increases the authorized spend ceiling.
+Both caps must be positive before a request is authorized. A missing provider cap
+also denies spend. Caps account for settled provider costs, active holds, and
+unreconciled provider exposure across the lifetime of those budget rows. There
+is no periodic reset. Rate limits accept 1–1,000,000 requests per scope per fixed
+UTC minute. Use feature flags to disable a capability. PostgreSQL increments the
+rate windows in the same transaction as the reservation.
 
-The super-admin `configure_starter` service appends an audited policy that supersedes
-the environment defaults for subsequent registrations. Configure adjustments through
+The signup transaction reads the starter grant and expiry under a shared lock on
+the policy row. A concurrent edit either commits before signup selects its policy
+or waits for it to finish. The wallet lock and unique starter ledger entry prevent
+duplicates. A zero grant records a zero-value registration marker. Existing wallets
+and expirations are preserved. Starter edits append to the existing policy history.
+Configure adjustments through
 `app.credits.wallet.adjust` with an authenticated operator, target user, signed
 microcredit amount and reason. Both services accept the caller's transaction. The
 adjustment ledger records the actor, target, amount, reason and time. An adjustment
@@ -44,6 +53,38 @@ Allocation consumes the soonest-expiring eligible grants first, followed by
 non-expiring grants. Expiry is recorded when the wallet is next accessed. A hold
 preserves the funds already allocated to it. Any unused expired portion is written
 off when that hold finishes.
+
+## Migration and rollout
+
+1. Before deploying, back up PostgreSQL, record the previously approved caps,
+   starter grant and quota values, and drain old application instances. Use the
+   database migration role to run `python -m alembic upgrade head`.
+2. Revision `0011_persist_billing_policy` preserves previously saved settings and
+   seeds missing fields with the defaults above. It copies the latest recorded
+   starter policy into the singleton and keeps its history. It leaves wallets,
+   grants, spend, reservations and ledger entries in place. The migration does
+   not read deployment environment variables or infer approved caps from old
+   budget projections. Deployments using only legacy environment caps will deny
+   spending until a Super Admin approves new persisted values.
+3. Remove `DIALO_CREDITS__STARTER_MICROCREDITS`, `DIALO_CREDITS__STARTER_EXPIRY_DAYS`,
+   `DIALO_CREDITS__GLOBAL_CAP_USD`, `DIALO_CREDITS__PROVIDER_CAPS_USD`, and the three
+   `DIALO_CREDITS__*_REQUESTS_PER_MINUTE` inputs. Move live session duration and
+   history and trace retention to settings and remove `DIALO_LIVE_TIMEOUT_SECONDS`,
+   `DIALO_HISTORY_RETENTION_DAYS`, and `DIALO_TRACE_RETENTION_DAYS`. Keep the process
+   recovery and grace settings under `DIALO_CREDITS__RECOVERY_INTERVAL` and
+   `DIALO_CREDITS__RECONCILIATION_GRACE_SECONDS`, plus connection and credential secrets.
+4. Review effective values, spend and outstanding holds in the dashboard. Apply
+   the explicitly approved values with a reason. Verify the audit record and
+   settings from another instance before resuming provider traffic. For an incorrect
+   setting, apply a corrected policy through a fresh version. Restore a missing or
+   invalid singleton from a verified database backup or an audited operator repair
+   during maintenance, then verify before reopening traffic.
+5. For rollback, drain the API before running
+   `python -m alembic downgrade 0010_encrypted_provider_secrets`. The downgrade removes
+   the starter fields from the singleton. Starter history and the updated settings
+   JSON remain. Keep retired environment allowances removed so the older binary's
+   fallback cannot authorize a grant or additional spend. Alembic downgrade does
+   not reverse previously authorized grants or inference.
 
 ## Gateway contract
 
@@ -65,6 +106,14 @@ off when that hold finishes.
 
 An overrun charges the user at most their held credits. The full verified provider
 cost still counts toward both caps. The accounting service does not send provider traffic.
+
+Admission, dispatch and Live extensions read the latest policy under a shared lock.
+Policy writes take that lock exclusively. Reservations lock their user wallet and
+then the global and provider budget rows in that order across replicas. A reduction
+below spent plus reserved blocks new spend and may stop ongoing requests at their
+next authorization check. It never changes a reservation's pinned price or held
+amount. Settlement, refunds and recovery use the already locked accounting rows
+and continue even if the policy becomes unavailable.
 
 Recovery runs on startup and periodically while the API is active. Expired unstarted
 holds are released. For started or uncertain work, recovery waits until the deadline

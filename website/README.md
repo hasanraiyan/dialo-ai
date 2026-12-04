@@ -33,6 +33,11 @@ In **Providers**, a Super Admin can add a disabled provider, enter its HTTPS API
 
 After testing the connection, use **Fetch models** to preview upstream models and choose which to import. Imports are unpublished drafts. In **Model catalogue**, open an imported draft by public model ID or add a model manually. Configure capabilities and limits, then publish a pricing version. Set spend caps under **Settings & flags** and enable the provider. A bounded chat test requires an audit reason and confirmation of the cost. Enable and publish the model to make it available in the user catalogue. Disabling it or its provider blocks new inference requests.
 
+Under **Settings & flags**, a Super Admin can edit starter grants, spending caps
+for actual providers, quotas, and retention. A blank provider cap denies spending.
+Review conflicts before retrying and use the billing policy audit history to inspect
+recorded changes. [Billing policy and rollout](../backend/docs/credits.md)
+
 ## Testing
 
 From `website/`, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. For a production check, configure live mode and run `pnpm build`. Verify that a production build in mock mode fails.

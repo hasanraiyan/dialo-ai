@@ -15,7 +15,6 @@ from app.auth.http import REFRESH_COOKIE, require_role
 from app.auth.models import DeviceSession, RefreshCredential, User
 from app.auth.tokens import Tokens, digest
 from app.auth.types import Client, Role
-from app.credits.config import CreditSettings
 from app.main import create_app
 from app.observability.models import (
     Conversation,
@@ -26,7 +25,7 @@ from app.observability.models import (
 from app.observability.schemas import TraceBatch
 from app.observability.service import ingest_spans, purge_expired, record_backend_span
 from tests.auth_fixtures import WEB_HEADERS, WEB_ORIGIN
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
@@ -96,7 +95,6 @@ async def services(migrated_postgres, auth_settings, google):
             "auth": auth_settings,
             "db_command_timeout": 5,
             "db_lock_timeout": 4,
-            "credits": CreditSettings(starter_microcredits=15_000_000),
         }
     )
     hooks = Hooks()
@@ -104,6 +102,8 @@ async def services(migrated_postgres, auth_settings, google):
         running_app(settings, google, hooks, roles=True) as (first, database),
         running_app(settings, google, hooks) as (second, _),
     ):
+        async with database.sessions.begin() as db:
+            await seed_billing_policy(db, starter=15_000_000)
         yield first, second, database, hooks
 
 
@@ -381,7 +381,6 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         None,
         None,
         None,
-        30,
     )
     assert (
         await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)

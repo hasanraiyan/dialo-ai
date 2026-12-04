@@ -150,7 +150,6 @@ async def execute(
         flight.provider,
         usage,
         error_code,
-        request.app.state.trace_retention_days,
         flight.id,
         sample_rate=request.app.state.trace_sample_rate,
     )

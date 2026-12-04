@@ -27,6 +27,7 @@ from app.catalogue.schemas import (
 )
 from app.catalogue.secrets import CredentialUnavailable
 from app.catalogue.service import Catalogue, CatalogueAdmin
+from app.control.models import RuntimeConfig
 from app.core.identifiers import new_uuid7
 from app.credits.service import Credits
 from app.credits.wallet import CreditAccountHooks
@@ -220,16 +221,19 @@ async def seed_device(
         last_activity_at=now,
         expires_at=now + timedelta(hours=1),
     )
-    policy = (
-        credits.config
-        if starter is None
-        else credits.config.model_copy(update={"starter_microcredits": starter})
-    )
     async with credits.sessions.begin() as db:
+        policy = (
+            await db.get(RuntimeConfig, 1, with_for_update=True) if starter is not None else None
+        )
+        if policy is not None and starter is not None:
+            previous = policy.starter_microcredits
+            policy.starter_microcredits = starter
         db.add(user)
         await db.flush()
         db.add(device)
-        await CreditAccountHooks(policy).initialize(db, user.id)
+        await CreditAccountHooks().initialize(db, user.id)
+        if policy is not None and starter is not None:
+            policy.starter_microcredits = previous
     jwt = Tokens(auth).access(
         AccessIdentity(user.id, device.id), now, now + timedelta(seconds=auth.access_seconds)
     )

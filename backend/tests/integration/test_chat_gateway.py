@@ -34,7 +34,6 @@ from app.catalogue.service import CatalogueAdmin
 from app.chat import service as chat_service
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
-from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
 from app.credits.service import Credits
 from app.main import create_app
@@ -42,7 +41,7 @@ from app.observability import service as observability
 from app.observability.models import TraceContent, TraceSpan
 from tests.auth_fixtures import WEB_HEADERS, GoogleAuthority
 from tests.live_fixtures import seed_provider
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 ROUTE = "/v1/chat/completions"
@@ -323,16 +322,7 @@ async def gateway(
     google: GoogleAuthority,
 ) -> AsyncIterator[App]:
     upstream = Upstream()
-    config = schema.model_copy(
-        update={
-            "auth": auth_settings,
-            "credits": CreditSettings(
-                starter_microcredits=10_000_000,
-                global_cap_usd=Decimal(10),
-                provider_caps_usd={"openai": Decimal(5), "gemini": Decimal(5)},
-            ),
-        }
-    )
+    config = schema.model_copy(update={"auth": auth_settings})
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(google.fetch)) as google_http,
     ):
@@ -348,6 +338,13 @@ async def gateway(
             ) as client,
         ):
             credits = app.state.credits
+            async with credits.sessions.begin() as db:
+                await seed_billing_policy(
+                    db,
+                    starter=10_000_000,
+                    global_cap_usd="10",
+                    provider_caps_usd={"openai": "5", "gemini": "5"},
+                )
             yield App(app, client, upstream, credits, google)
 
 
@@ -610,15 +607,14 @@ async def test_denied_requests_never_invoke_upstream(gateway: App) -> None:
     over = await gateway.http.post(ROUTE, content=b"x" * (4 * 1024 * 1024 + 1), headers=headers)
     assert over.status_code == 413
 
-    hook = gateway.app.state.auth.hooks
-    hook.config = hook.config.model_copy(update={"starter_microcredits": 0})
+    async with gateway.credits.sessions.begin() as db:
+        await seed_billing_policy(db, starter=0)
     exhausted, _ = await gateway.sign_in()
     response = await gateway.http.post(ROUTE, json=chat_body(image), headers=exhausted)
     assert response.json()["error"]["code"] == "insufficient_credits"
 
-    gateway.credits.config = gateway.credits.config.model_copy(
-        update={"global_cap_usd": Decimal(0)}
-    )
+    async with gateway.credits.sessions.begin() as db:
+        await seed_billing_policy(db, global_cap_usd="0")
     response = await gateway.http.post(ROUTE, json=chat_body(image), headers=headers)
     assert response.json()["error"]["code"] == "spending_cap"
     assert not gateway.upstream.calls

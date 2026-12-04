@@ -19,7 +19,6 @@ from app.catalogue.schemas import Capability, UsageUnit
 from app.catalogue.secrets import MemorySecrets
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
-from app.credits.config import CreditSettings
 from app.credits.models import Budget, CreditTransaction, LiveLease, Reservation, Wallet
 from app.credits.service import Credits
 from app.credits.wallet import CreditError, clock
@@ -38,7 +37,7 @@ from tests.live_fixtures import (
     seed_device,
     seed_model,
 )
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 EXPECTED = dict(zip(LIVE_UNITS, (10, 20, 3, 6), strict=True))
@@ -128,22 +127,17 @@ async def replicas(
     auth_settings: AuthSettings,
 ) -> AsyncIterator[tuple[FastAPI, FastAPI, ProviderFactory, Credits]]:
     factory = ProviderFactory()
-    settings = live_schema.model_copy(
-        update={
-            "auth": auth_settings,
-            "credits": CreditSettings(
-                starter_microcredits=100_000,
-                global_cap_usd=Decimal(5),
-                provider_caps_usd={"gemini": Decimal(5)},
-            ),
-        }
-    )
+    settings = live_schema.model_copy(update={"auth": auth_settings})
     secrets = MemorySecrets()
     first, second = [
         create_app(settings, live_connector=factory, secret_store=secrets) for _ in range(2)
     ]
     async with first.router.lifespan_context(first), second.router.lifespan_context(second):
         credits = first.state.credits
+        async with credits.sessions.begin() as db:
+            await seed_billing_policy(
+                db, starter=100_000, global_cap_usd="5", provider_caps_usd={"gemini": "5"}
+            )
         await seed_model(credits)
         yield first, second, factory, credits
 
@@ -260,7 +254,8 @@ async def test_denials_never_open_provider(
         await peer.accepted()
         await peer.write(SETUP)
         await peer.close("insufficient_credits")
-    credits.config = credits.config.model_copy(update={"global_cap_usd": Decimal(0)})
+    async with credits.sessions.begin() as db:
+        await seed_billing_policy(db, global_cap_usd="0")
     async with connect(first, android) as peer:
         await peer.accepted()
         await peer.write(SETUP)

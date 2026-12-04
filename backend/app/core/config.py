@@ -83,14 +83,11 @@ class Settings(BaseSettings):
         decode_provider_key(value.get_secret_value())
         return value
 
-    live_timeout_seconds: int = Field(default=240, ge=1, le=480)
     live_idle_timeout_seconds: int = Field(default=45, ge=1, le=120)
     image_timeout_seconds: int = Field(default=120, ge=1, le=180)
     chat_timeout_seconds: int = Field(default=90, ge=1, le=180)
     readiness_timeout: float = Field(default=2, gt=0, le=30)
-    history_retention_days: int = Field(default=30, ge=1, le=3650)
     trace_sample_rate: float = Field(default=1, ge=0, le=1)
-    trace_retention_days: int = Field(default=30, ge=1, le=3650)
     retention_cleanup_interval_seconds: int = Field(default=3600, ge=60, le=86_400)
     host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")

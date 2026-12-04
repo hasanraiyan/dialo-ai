@@ -9,8 +9,8 @@ import { FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { Textarea } from "@/components/ui/textarea";
 import { credits, queryString } from "@/lib/live-api";
+import { BillingPolicy } from "./billing-policy";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
 import { Operation } from "./operation";
 import { Providers, type ManagedProvider } from "./provider-management";
@@ -40,13 +40,6 @@ interface Spend { scope: string; cap_usd: string; spent_usd: string; reserved_us
 interface Audit {
   id: string; actor_id: string; request_id: string; action: string; target: string; reason: string; created_at: string;
 }
-interface Settings {
-  user_requests_per_minute: number; model_requests_per_minute: number; capability_requests_per_minute: number;
-  global_cap_usd: string; provider_caps_usd: Record<string, string>; history_retention_days: number;
-  trace_retention_days: number; live_session_seconds: number;
-}
-interface Starter { amount_microcredits_exact: string; expiry_days: number | null }
-interface Policy { version: number; settings: Settings; starter: Starter }
 interface Flags { version: number; flags: Record<string, boolean> }
 
 const units = ["input_token", "output_token", "audio_input_token", "audio_output_token", "audio_input_second",
@@ -404,46 +397,11 @@ function SettingsPanel({ revision, reload }: { revision: number; reload: () => v
   const { profile } = useSession();
   if (profile.role !== "super_admin") return <DisabledState title="Settings and feature flags" reason="Settings and feature flags require Super Admin access." />;
   return <>
-    <Data<Policy> path="/admin/settings" revision={revision}>{(policy) =>
-      <PolicyEditor key={policy.version + ":" + revision} policy={policy} reload={reload} />}</Data>
+    <BillingPolicy onSaved={reload} />
     <Data<Flags> path="/admin/flags" revision={revision}>{(data) =>
       <FlagEditor key={data.version + ":" + revision} data={data} reload={reload} />}</Data>
-    <Button variant="outline" onClick={reload}>Reload current settings and flags</Button>
+    <Button variant="outline" onClick={reload}>Reload current flags</Button>
   </>;
-}
-
-function PolicyEditor({ policy, reload }: { policy: Policy; reload: () => void }) {
-  const { api } = useSession();
-  const capsId = useId();
-  const { provider_caps_usd, ...initial } = policy.settings;
-  const [values, setValues] = useState(Object.fromEntries(Object.entries(initial).map(([key, value]) => [key, String(value)])));
-  const [caps, setCaps] = useState(Object.entries(provider_caps_usd).map(([key, value]) => key + "=" + value).join("\n"));
-  const [starter, setStarter] = useState(policy.starter.amount_microcredits_exact);
-  const [expiry, setExpiry] = useState(String(policy.starter.expiry_days ?? ""));
-  return <section className={panelClass}>
-    <h2 className="font-semibold">Runtime settings</h2>
-    <EditFields values={values} change={(key, value) => setValues({ ...values, [key]: value })} />
-    <FormField id={capsId} label="Provider caps in USD, one provider=value per line">
-      {(props) => <Textarea {...props} value={caps} onChange={(event) => setCaps(event.target.value)} />}
-    </FormField>
-    <EditorField name="Starter grant in microcredits" value={starter} change={setStarter} />
-    <EditorField name="Optional starter expiry in days" value={expiry} change={setExpiry} />
-    <Operation reason label="Save runtime settings" description="Replace the reviewed runtime policy and starter grant settings."
-      run={async (reason) => {
-        const settings = Object.fromEntries(Object.entries(values).map(([key, value]) =>
-          [key, key === "global_cap_usd" ? decimal(value) : integer(value, 1)]));
-        const capsByProvider = Object.fromEntries(caps.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
-          const parts = line.split("=");
-          if (parts.length !== 2) throw new TypeError("Enter provider caps as provider=value.");
-          return [text(parts[0]), decimal(parts[1].trim())];
-        }));
-        await api.request("/admin/settings", { method: "PATCH", body: {
-          reason, version: policy.version, settings: { ...settings, provider_caps_usd: capsByProvider },
-          starter: { amount_microcredits: exactMicrocredits(starter, false), expiry_days: expiry ? integer(expiry, 1) : null },
-        } });
-        reload();
-      }} />
-  </section>;
 }
 
 function FlagEditor({ data, reload }: { data: Flags; reload: () => void }) {

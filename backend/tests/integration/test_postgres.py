@@ -1,13 +1,19 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sqlalchemy import delete, text
 from sqlalchemy.exc import DBAPIError
 
+from app.auth.models import User
 from app.catalogue.models import Provider, ProviderCredential, ProviderSecret
 from app.catalogue.secrets import CredentialUnavailable, PostgresSecrets
+from app.control.policy import current_policy
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
+from app.credits.models import Budget, CreditTransaction, StarterPolicy, Wallet
 from app.db.session import Database
 from app.main import create_app
 from tests.postgres_fixtures import alembic, isolated_url
@@ -40,12 +46,94 @@ async def test_baseline_migration_is_repeatable_and_reversible(
         async with database.sessions() as session:
             assert (
                 await session.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0010_encrypted_provider_secrets"
+                == "0011_persist_billing_policy"
             )
             assert await session.scalar(text("SELECT to_regclass('users')::text")) == "users"
+            policy = await current_policy(session)
+            assert policy.version == 0 and policy.starter.amount_microcredits == 0
+            assert policy.settings.global_cap_usd == 0 and policy.settings.provider_caps_usd == {}
         alembic(integration_settings, "check")
     finally:
         await database.close()
+
+
+@pytest.mark.asyncio
+async def test_billing_policy_migration_preserves_prior_configuration_and_ledger(
+    integration_settings: Settings,
+) -> None:
+    prior = "0010_encrypted_provider_secrets"
+    alembic(integration_settings, "downgrade", prior)
+    database = Database(integration_settings)
+    owner = new_uuid7()
+    entry = new_uuid7()
+    now = datetime.now(UTC)
+    try:
+        async with database.sessions.begin() as db:
+            await db.execute(
+                text("""
+                UPDATE runtime_config SET version = 9,
+                        settings = jsonb_build_object('global_cap_usd', '0.13',
+                                                      'user_requests_per_minute', 17),
+                        flags = jsonb_build_object('live', false) WHERE id=1
+            """)
+            )
+            db.add(
+                User(
+                    id=owner,
+                    role="super_admin",
+                    status="active",
+                    created_at=now,
+                    google_issuer="https://accounts.google.com",
+                    google_subject_digest=owner.bytes * 2,
+                )
+            )
+            await db.flush()
+            db.add(Wallet(user_id=owner, available=321, reserved=0))
+            await db.flush()
+            db.add(
+                CreditTransaction(
+                    id=entry, user_id=owner, kind="starter", amount=321, created_at=now
+                )
+            )
+            db.add(
+                StarterPolicy(
+                    actor_id=owner,
+                    amount=987,
+                    expiry_days=3,
+                    reason="Legacy policy",
+                    created_at=now,
+                )
+            )
+            db.add(
+                Budget(
+                    scope=f"provider:{owner}",
+                    cap=Decimal("2"),
+                    spent=Decimal("0.2"),
+                    reserved=Decimal("0.1"),
+                )
+            )
+
+        alembic(integration_settings, "upgrade", "head")
+        async with database.sessions() as db:
+            policy = await current_policy(db)
+            assert policy.version == 9 and not policy.flags.live
+            assert policy.starter.amount_microcredits == 987 and policy.starter.expiry_days == 3
+            assert policy.settings.global_cap_usd == Decimal("0.13")
+            assert policy.settings.user_requests_per_minute == 17
+            assert policy.settings.provider_caps_usd == {}
+            assert policy.settings.model_requests_per_minute == 600
+        alembic(integration_settings, "downgrade", prior)
+        async with database.sessions() as db:
+            wallet = await db.get(Wallet, owner)
+            ledger = await db.get(CreditTransaction, entry)
+            budget = await db.get(Budget, f"provider:{owner}")
+            assert wallet and wallet.available == 321
+            assert ledger and ledger.amount == 321
+            assert budget and budget.spent == Decimal("0.2") and budget.reserved == Decimal("0.1")
+            assert await db.scalar(text("SELECT version FROM runtime_config WHERE id=1")) == 9
+    finally:
+        await database.close()
+        alembic(integration_settings, "upgrade", "head")
 
 
 @pytest.mark.asyncio
@@ -372,7 +460,7 @@ async def test_legacy_references_are_archived_disabled_and_downgrade_is_guarded(
         async with database.sessions() as db:
             assert (
                 await db.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0010_encrypted_provider_secrets"
+                == "0011_persist_billing_policy"
             )
             assert await db.scalar(text("SELECT count(*) FROM dialo_private.provider_secrets")) == 1
         async with database.sessions.begin() as db:

@@ -170,7 +170,11 @@ See [dynamic provider onboarding, encrypted credential operations and migration]
 
 ## Credit accounting
 
-See [credit policy, operations and gateway contract](docs/credits.md).
+PostgreSQL supplies effective billing policy. Fresh installations authorize zero
+starter credits and zero upstream spend. After migrating, use **Admin → Settings &
+flags** to set approved credit grants, quotas, and spending caps. Environment
+configuration supplies database and infrastructure settings, including Compose and
+Cloud Run deployment settings. [Billing configuration and migration](docs/credits.md)
 
 ## Chat gateway
 

@@ -398,12 +398,24 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
   const settingsLoaded = page.waitForResponse((response) => response.url() === api + "/api/v1/admin/settings" && response.request().method() === "GET");
   await page.getByRole("link", { name: "Settings & flags", exact: true }).click();
   expect((await settingsLoaded).ok()).toBe(true);
-  await page.getByLabel("global cap usd", { exact: true }).fill("10");
-  const caps = page.getByLabel("Provider caps in USD, one provider=value per line");
-  await caps.fill([await caps.inputValue(), `${provider}=1`].filter(Boolean).join("\n"));
+  await page.getByLabel("Global USD cap", { exact: true }).fill("10");
+  await page.getByLabel(`USD cap for Browser managed provider (${provider})`, { exact: true }).fill("1");
+  const concurrent = await request.get(v1 + "/admin/settings", { headers: owner.headers });
+  expect(concurrent.ok()).toBe(true);
+  const currentPolicy = await concurrent.json();
+  expect((await request.patch(v1 + "/admin/settings", { headers: owner.headers, data: {
+    version: currentPolicy.version, reason: "Set a concurrent fixture quota",
+    settings: { ...currentPolicy.settings, model_requests_per_minute: 599 },
+  } })).ok()).toBe(true);
+  await perform(page, "Save runtime settings", "Authorize isolated fixture spend");
+  await expect(page.getByRole("alert").filter({ hasText: "Another administrator changed this policy." })).toBeVisible();
+  await page.getByRole("button", { name: "Review my edits" }).click();
+  await expect(page.getByLabel("Requests per model per minute")).toHaveValue("599");
+  await expect(page.getByLabel(`USD cap for Browser managed provider (${provider})`, { exact: true })).toHaveValue("1");
   const capSaved = page.waitForResponse((response) => response.url() === api + "/api/v1/admin/settings" && response.request().method() === "PATCH");
   await perform(page, "Save runtime settings", "Authorize isolated fixture spend");
   expect((await capSaved).ok()).toBe(true);
+  await expect(page.getByRole("region", { name: "Billing policy audit history" }).getByText("Authorize isolated fixture spend")).toBeVisible();
 
   await page.goto("/admin/providers");
   const providerRow = page.getByRole("row").filter({ hasText: provider });

@@ -28,9 +28,9 @@ from app.auth.types import IdentityUnavailable, InvalidCredential
 from app.catalogue.endpoints import ProviderTransport
 from app.catalogue.secrets import MemorySecrets, PostgresSecrets, SecretStore
 from app.catalogue.service import Catalogue, CatalogueAdmin
-from app.control.policy import Settings as ControlSettings
+from app.control.policy import PolicyUnavailable
 from app.core.config import ConfigurationError, Settings, load_settings
-from app.core.errors import handle_http_error, handle_validation_error
+from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
 from app.credits.recovery import recovery
 from app.credits.service import Credits
@@ -68,13 +68,6 @@ def create_app(
     ):
         raise ConfigurationError("Production requires managed provider transports.")
 
-    defaults = ControlSettings(
-        **config.credits.model_dump(include=set(ControlSettings.model_fields)),
-        history_retention_days=config.history_retention_days,
-        trace_retention_days=config.trace_retention_days,
-        live_session_seconds=config.live_timeout_seconds,
-    )
-
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         retention_task: asyncio.Task[None] | None = None
@@ -90,8 +83,6 @@ def create_app(
             raise
         app.state.database = database
         app.state.trace_sessions = trace_database.sessions
-        app.state.history_retention_days = config.history_retention_days
-        app.state.trace_retention_days = config.trace_retention_days
         app.state.trace_sample_rate = config.trace_sample_rate
         if config.environment != "test":
             retention_task = asyncio.create_task(
@@ -115,9 +106,7 @@ def create_app(
                 app.state.image_adapter = image_adapter
                 app.state.catalogue = Catalogue(provider_http, secrets)
                 app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
-                app.state.credits = Credits(
-                    database.sessions, app.state.catalogue, config.credits, defaults
-                )
+                app.state.credits = Credits(database.sessions, app.state.catalogue, config.credits)
                 interval = 0 if config.environment == "test" else config.credits.recovery_interval
                 async with recovery(app.state.credits, interval):
                     if config.auth is None:
@@ -129,7 +118,7 @@ def create_app(
                         app.state.auth = AuthService(
                             Tokens(config.auth),
                             identity_verifier or GoogleVerifier(config.auth, http),
-                            CreditAccountHooks(config.credits, account_hooks),
+                            CreditAccountHooks(account_hooks),
                         )
                         yield
         finally:
@@ -149,9 +138,7 @@ def create_app(
         openapi_url="/openapi.json" if config.environment == "local" else None,
         redirect_slashes=False,
     )
-    app.state.control_defaults = defaults
     app.state.live_connector = live_connector
-    app.state.live_timeout = config.live_timeout_seconds
     app.state.live_idle_timeout = config.live_idle_timeout_seconds
     app.state.image_timeout = config.image_timeout_seconds
     app.state.chat_timeout = config.chat_timeout_seconds
@@ -183,6 +170,7 @@ def create_app(
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.add_exception_handler(InvalidCredential, invalid_credential)
     app.add_exception_handler(IdentityUnavailable, identity_unavailable)
+    app.add_exception_handler(PolicyUnavailable, handle_policy_unavailable)
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(admin_router)

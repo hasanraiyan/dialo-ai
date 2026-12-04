@@ -38,7 +38,7 @@ Regular user trace responses never include sensitive content. An active `admin` 
 
 ## Retention and account deletion
 
-Defaults are 30 days for conversations and trace metadata/content. Configure `DIALO_HISTORY_RETENTION_DAYS` and `DIALO_TRACE_RETENTION_DAYS` (1–3650 days); the cleanup interval is `DIALO_RETENTION_CLEANUP_INTERVAL_SECONDS` (60–86400 seconds, default one hour). Expired conversations and traces are removed by the background cleanup task; reads also exclude expired records. A deployment that scales the API to zero can schedule `python -m app.observability.retention` against its database to run cleanup independently. Account deletion removes conversations, spans, separated content, and preferences in the same transaction as account erasure. Sensitive-access audit rows are retained separately.
+Defaults are 30 days for conversations and trace metadata and content. Set each retention period in **Admin → Settings & flags** (1–3650 days). The cleanup interval is `DIALO_RETENTION_CLEANUP_INTERVAL_SECONDS` (60–86400 seconds, default one hour). The background cleanup task removes expired conversations and traces, and reads exclude expired records. A deployment that scales the API to zero can schedule `python -m app.observability.retention` against its database to run cleanup independently. Account deletion removes conversations, spans, separated content, and preferences in the same transaction as account erasure. Sensitive-access audit rows are retained separately.
 
 Cloud deletion does not erase Android-local data or promise immediate removal from database backups. Confirm the deployment's backup retention and deletion lag before production release.
 

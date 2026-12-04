@@ -128,7 +128,6 @@ class Flight:
         trace_id: UUID,
         parent_span_id: UUID | None,
         provider: str,
-        trace_retention_days: int,
         trace_sample_rate: float,
         trace_sessions: async_sessionmaker[AsyncSession],
         required: frozenset[Capability],
@@ -148,7 +147,6 @@ class Flight:
         self.trace_id = trace_id
         self.parent_span_id = parent_span_id
         self.provider = provider
-        self.trace_retention_days = trace_retention_days
         self.trace_sample_rate = trace_sample_rate
         self.trace_sessions = trace_sessions
         self.required = required
@@ -257,7 +255,6 @@ class Flight:
                     if self.result.usage
                     else None,
                     self.error_code if not success else None,
-                    self.trace_retention_days,
                     self.id,
                     sample_rate=self.trace_sample_rate,
                 )
@@ -331,7 +328,6 @@ async def prepare(
     duration: int,
     trace_id: UUID,
     parent_span_id: UUID | None,
-    trace_retention_days: int,
     trace_sample_rate: float,
     trace_sessions: async_sessionmaker[AsyncSession],
     *,
@@ -401,7 +397,6 @@ async def prepare(
         trace_id,
         parent_span_id,
         provider_name,
-        trace_retention_days,
         trace_sample_rate,
         trace_sessions,
         frozenset(capabilities),
