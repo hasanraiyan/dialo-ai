@@ -439,7 +439,7 @@ export function Providers({ revision, reload }: { revision: number; reload: () =
           if (!open) setSelected(null);
         }}
       >
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-2xl">
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-2xl data-[side=right]:sm:max-w-2xl">
           {selected && (
             <Data<ManagedProvider> path={providerPath(selected)} revision={revision}>
               {(provider) => (
@@ -448,7 +448,6 @@ export function Providers({ revision, reload }: { revision: number; reload: () =
                   provider={provider}
                   canEdit={canEdit}
                   reload={reload}
-                  close={() => setSelected(null)}
                 />
               )}
             </Data>
@@ -462,12 +461,10 @@ export function Providers({ revision, reload }: { revision: number; reload: () =
 function ProviderDetail({
   provider,
   canEdit,
-  close,
   reload,
 }: {
   provider: ManagedProvider;
   canEdit: boolean;
-  close: () => void;
   reload: () => void;
 }) {
   const { api } = useSession();
@@ -489,11 +486,6 @@ function ProviderDetail({
         <SheetDescription className="font-mono [overflow-wrap:anywhere]">
           {provider.id} · {protocols[provider.adapter]}
         </SheetDescription>
-        <div className="pt-2">
-          <Button type="button" variant="ghost" size="sm" onClick={close}>
-            Close details
-          </Button>
-        </div>
       </SheetHeader>
 
       <div className="px-4">
