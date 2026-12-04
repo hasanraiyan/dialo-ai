@@ -275,7 +275,9 @@ cryptography==51.0.0 \
     --hash=sha256:fcaa9b98387a833007393c001d9700111350e923585c791f2bf49d3fe666981c \
     --hash=sha256:fd40a5dd73f51d1e9ffb9dde628ea03390b184ab13189cd48f1c97299ae9f9be \
     --hash=sha256:febadd893784b9d2039eeda1454424775927a5b0b0615f9230c0b0fda08405ca
-    # via pyjwt
+    # via
+    #   dialo-cloud (pyproject.toml)
+    #   pyjwt
 fastapi==0.165.1 \
     --hash=sha256:67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b
     # via dialo-cloud (pyproject.toml)

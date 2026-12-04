@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     String,
     UniqueConstraint,
     Uuid,
@@ -17,6 +18,53 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.identifiers import new_uuid7
 from app.db.base import Base
+
+
+class ProviderSecret(Base):
+    __tablename__ = "provider_secrets"
+    __table_args__ = (
+        CheckConstraint("credential_version > 0", name="ck_provider_secret_credential_version"),
+        CheckConstraint("encryption_schema_version > 0", name="ck_provider_secret_schema_version"),
+        CheckConstraint("key_version > 0", name="ck_provider_secret_key_version"),
+        CheckConstraint(
+            "reference ~ '^dialo-db:v1:[0-9a-f]{32}:[1-9][0-9]{0,9}$'",
+            name="ck_provider_secret_reference",
+        ),
+        CheckConstraint("octet_length(nonce) = 12", name="ck_provider_secret_nonce_length"),
+        CheckConstraint("octet_length(ciphertext) > 16", name="ck_provider_secret_ciphertext"),
+        UniqueConstraint("credential_id", "credential_version", name="uq_provider_secret_version"),
+        {"schema": "dialo_private"},
+    )
+
+    reference: Mapped[str] = mapped_column(String(120), primary_key=True)
+    credential_id: Mapped[UUID] = mapped_column(
+        ForeignKey("provider_credentials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    credential_version: Mapped[int] = mapped_column(nullable=False)
+    encryption_schema_version: Mapped[int] = mapped_column(nullable=False)
+    key_version: Mapped[int] = mapped_column(nullable=False)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary(12), nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
+    )
+
+
+class LegacyProviderSecretReference(Base):
+    __tablename__ = "legacy_provider_secret_references"
+    __table_args__ = (
+        UniqueConstraint("credential_id", "position", name="uq_legacy_provider_secret_position"),
+        CheckConstraint("position >= 0", name="ck_legacy_provider_secret_position"),
+        {"schema": "dialo_private"},
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid7)
+    credential_id: Mapped[UUID] = mapped_column(
+        ForeignKey("provider_credentials.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(nullable=False)
+    was_current: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reference: Mapped[str] = mapped_column(String(300), nullable=False)
 
 
 class Provider(Base):

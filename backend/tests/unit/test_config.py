@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
-from app.core.config import ConfigurationError, load_settings, parse_database_url
+from app.core.config import ConfigurationError, Settings, load_settings, parse_database_url
 
 _URL = "postgresql://dialo_dev@127.0.0.1:55432/dialo_dev"
+_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 
 def test_local_configuration_can_use_dotenv(
@@ -12,7 +14,8 @@ def test_local_configuration_can_use_dotenv(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text(
-        f"DIALO_DATABASE_URL={_URL}\nDIALO_DATABASE_TLS=disable\nDIALO_ENVIRONMENT=production\n",
+        f"DIALO_DATABASE_URL={_URL}\nDIALO_DATABASE_TLS=disable\n"
+        f"DIALO_PROVIDER_ENCRYPTION_KEY={_KEY}\nDIALO_ENVIRONMENT=production\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("DIALO_DB_POOL_SIZE", "7")
@@ -40,6 +43,7 @@ def test_nonlocal_settings_ignore_dotenv(
         load_settings()
 
     monkeypatch.setenv("DIALO_DATABASE_URL", _URL)
+    monkeypatch.setenv("DIALO_PROVIDER_ENCRYPTION_KEY", _KEY)
     assert load_settings().environment == environment
     assert load_settings().database_tls == "verify-full"
 
@@ -66,6 +70,7 @@ def test_invalid_settings_are_reported_without_values(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DIALO_DATABASE_URL", _URL)
+    monkeypatch.setenv("DIALO_PROVIDER_ENCRYPTION_KEY", _KEY)
     monkeypatch.setenv(variable, value)
 
     with pytest.raises(ConfigurationError, match=variable) as exc:
@@ -77,6 +82,7 @@ def test_production_requires_verified_tls(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DIALO_ENVIRONMENT", "production")
     monkeypatch.setenv("DIALO_DATABASE_URL", _URL)
     monkeypatch.setenv("DIALO_DATABASE_TLS", "disable")
+    monkeypatch.setenv("DIALO_PROVIDER_ENCRYPTION_KEY", _KEY)
 
     with pytest.raises(ConfigurationError, match=r"DIALO_DATABASE_TLS .*production requires"):
         load_settings()
@@ -91,8 +97,46 @@ def test_database_url_is_secret_and_accepts_supabase_session_shape(
         "DIALO_DATABASE_URL",
         f"postgresql://postgres.example:{canary}%40%25@aws-0-example.pooler.supabase.com:5432/postgres",
     )
+    monkeypatch.setenv("DIALO_PROVIDER_ENCRYPTION_KEY", _KEY)
     config = load_settings()
 
     assert parse_database_url(config.database_url).password == canary + "@%"
     assert canary not in repr(config)
     assert canary not in config.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    ["invalid-provider-key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "YWJj"],
+)
+def test_provider_encryption_key_must_be_strict_base64_for_32_bytes(encoded: str) -> None:
+    with pytest.raises(ValueError) as error:
+        Settings(
+            environment="local",
+            database_url=SecretStr(_URL),
+            database_tls="disable",
+            provider_encryption_key=SecretStr(encoded),
+        )
+    assert encoded not in str(error.value)
+
+
+def test_provider_encryption_key_is_required_outside_test_environment() -> None:
+    with pytest.raises(ValueError, match="DIALO_PROVIDER_ENCRYPTION_KEY is required"):
+        Settings(
+            environment="local",
+            database_url=SecretStr(_URL),
+            database_tls="disable",
+        )
+
+
+def test_provider_keyring_rejects_duplicate_or_invalid_key_versions() -> None:
+    key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    for versions in (f'{{"1":"{key}"}}', f'{{"0":"{key}"}}', "[]"):
+        with pytest.raises(ValueError):
+            Settings(
+                environment="local",
+                database_url=SecretStr(_URL),
+                database_tls="disable",
+                provider_encryption_key=SecretStr(key),
+                provider_encryption_other_keys=SecretStr(versions),
+            )

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -253,26 +253,37 @@ function CredentialEditor({ path, credential, reload }: { path: string; credenti
   const [limit, setLimit] = useState(String(credential?.requests_per_minute ?? ""));
   const [enabled, setEnabled] = useState(true);
   const password = useRef<HTMLInputElement>(null);
+  const clearKey = useCallback(() => {
+    if (password.current) password.current.value = "";
+  }, []);
+  const passwordRef = useCallback((input: HTMLInputElement | null) => {
+    if (input === null) clearKey();
+    password.current = input;
+  }, [clearKey]);
   const fields = <div className="grid gap-3 sm:grid-cols-2">
     <label className="text-sm">Credential label<Input value={name} maxLength={100} onChange={(event) => setName(event.target.value)} /></label>
     <label className="text-sm">Priority (lower is preferred)<Input inputMode="numeric" value={order} onChange={(event) => setOrder(event.target.value)} /></label>
     <label className="text-sm">Requests per minute (optional)<Input inputMode="numeric" value={limit} onChange={(event) => setLimit(event.target.value)} /></label>
   </div>;
-  const keyField = <label className="block text-sm">Provider API key<Input ref={password} type="password" autoComplete="new-password"
+  const keyField = <label className="block text-sm">Provider API key<Input ref={passwordRef} type="password" autoComplete="new-password"
     maxLength={4096} autoCapitalize="none" spellCheck={false} /></label>;
   const submitKey = async (target: string, body: Record<string, unknown>) => {
     const input = password.current;
     if (!input || !/^[!-~]{8,4096}$/.test(input.value)) throw new TypeError("Enter a provider API key of at least eight characters without spaces or line breaks.");
-    await api.request(target, { method: "POST", body: { ...body, key: input.value } });
-    input.value = "";
-    reload();
+    const key = input.value;
+    try {
+      await api.request(target, { method: "POST", body: { ...body, key } });
+      reload();
+    } finally {
+      input.value = "";
+    }
   };
   const metadata = () => ({
     label: required(name, "a credential label"),
     priority: credentialNumber(order, 0, 1000, "priority"),
     requests_per_minute: limit ? credentialNumber(limit, 1, 100_000, "requests per minute") : null,
   });
-  if (!credential) return <Operation reason label="Add credential" description="Store this key securely for the selected provider."
+  if (!credential) return <Operation reason label="Add credential" description="Store this key securely for the selected provider." onCancel={clearKey}
     run={(reason) => submitKey(path, { reason, enabled, ...metadata() })}>
     {fields}
     {keyField}
@@ -287,7 +298,7 @@ function CredentialEditor({ path, credential, reload }: { path: string; credenti
     <Operation reason label={credential.enabled ? "Disable credential" : "Activate credential"}
       description="Change whether new requests may select this key."
       run={async (reason) => { await api.request(path, { method: "PATCH", body: { reason, enabled: !credential.enabled } }); reload(); }} />
-    <Operation reason label="Rotate credential" description="Replace this key with a new credential value for future requests."
+    <Operation reason label="Rotate credential" description="Replace this key with a new credential value for future requests." onCancel={clearKey}
       run={(reason) => submitKey(path + "/rotate", { reason })}>{keyField}</Operation>
     <Operation reason destructive label="Revoke credential" description="Permanently revoke this key for this provider."
       run={async (reason) => { await api.request(path, { method: "DELETE", body: { reason } }); reload(); }} />

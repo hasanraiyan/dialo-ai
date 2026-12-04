@@ -26,7 +26,7 @@ from app.auth.service import AuthService, IdentityVerifier
 from app.auth.tokens import Tokens
 from app.auth.types import IdentityUnavailable, InvalidCredential
 from app.catalogue.endpoints import ProviderTransport
-from app.catalogue.secrets import GoogleSecrets, MemorySecrets, SecretStore
+from app.catalogue.secrets import MemorySecrets, PostgresSecrets, SecretStore
 from app.catalogue.service import Catalogue, CatalogueAdmin
 from app.control.policy import Settings as ControlSettings
 from app.core.config import ConfigurationError, Settings, load_settings
@@ -56,6 +56,9 @@ def create_app(
     config = settings if settings is not None else load_settings()
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
+
+    if config.environment != "test" and secret_store is not None:
+        raise ConfigurationError("Custom provider credential stores are test-only.")
 
     if config.environment == "production" and (
         provider_transport is not None
@@ -103,14 +106,11 @@ def create_app(
                     follow_redirects=False,
                     transport=provider_transport or ProviderTransport(),
                 ) as provider_http,
-                httpx.AsyncClient(
-                    timeout=httpx.Timeout(4, connect=2), trust_env=False, follow_redirects=False
-                ) as secrets_http,
             ):
                 secrets = secret_store or (
-                    GoogleSecrets(secrets_http, config.gcp_project)
-                    if config.environment == "production"
-                    else MemorySecrets()
+                    MemorySecrets()
+                    if config.environment == "test"
+                    else PostgresSecrets(*config.provider_encryption_keyring())
                 )
                 app.state.image_adapter = image_adapter
                 app.state.catalogue = Catalogue(provider_http, secrets)

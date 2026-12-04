@@ -120,6 +120,9 @@ Set `DIALO_DATABASE_URL` to a `postgresql://` or `postgresql+asyncpg://` URL wit
 | `DIALO_DB_CONNECT_TIMEOUT`, `DIALO_DB_COMMAND_TIMEOUT`, `DIALO_DB_LOCK_TIMEOUT` | `5`, `15`, `5` seconds for connect, statement/driver command and PostgreSQL lock acquisition |
 | `DIALO_DB_POOL_SIZE`, `DIALO_DB_POOL_OVERFLOW`, `DIALO_DB_POOL_TIMEOUT` | `3` pooled connections, `0` overflow, `3` seconds to obtain a slot under contention |
 | `DIALO_READINESS_TIMEOUT` | `2` seconds for the probe, including checkout and query |
+| `DIALO_PROVIDER_ENCRYPTION_KEY` | Required in local and production; strict base64 for 32 random bytes, kept separate from OAuth/JWT keys |
+| `DIALO_PROVIDER_ENCRYPTION_KEY_VERSION` | Active encryption key version; defaults to `1` |
+| `DIALO_PROVIDER_ENCRYPTION_OTHER_KEYS` | Optional JSON object of authorized older key versions for decryption during a controlled key rotation |
 
 Engine construction is lazy with respect to connections. FastAPI lifespan owns the engine and disposes it on shutdown. Session dependencies release the session and roll back open transactions when the request finishes. Application code controls commit boundaries. Alembic uses its own short-lived engine with `NullPool` and the same TLS and timeout policy.
 
@@ -163,7 +166,7 @@ The backend GitHub Actions workflow runs the quality and migration tests with it
 
 ## Provider catalogue
 
-See [dynamic provider onboarding, credential rotation, Secret Manager IAM and migration](docs/catalogue.md).
+See [dynamic provider onboarding, encrypted credential operations and migration](docs/catalogue.md).
 
 ## Credit accounting
 

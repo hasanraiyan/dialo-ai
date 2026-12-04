@@ -17,7 +17,14 @@ from app.observability import models as observability_models  # noqa: F401
 
 
 def migrate(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=Base.metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=Base.metadata,
+        include_schemas=True,
+        include_name=lambda name, type_, parent_names: (
+            type_ != "schema" or name in {None, "public", "dialo_private"}
+        ),
+    )
     with context.begin_transaction():
         context.run_migrations()
 

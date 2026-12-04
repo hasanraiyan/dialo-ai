@@ -36,7 +36,7 @@ Paths below are relative to `/api/v1/admin`. Super Admins have the Admin permiss
 | GET, PUT `/flags` | Super Admin | Read effective flags or replace all five booleans with `{version, reason, flags}` |
 | GET `/audit` | Admin | Newest events first. Optional `actor_id` filter |
 
-An Admin can suspend, reactivate, adjust credits for, or reconcile usage for regular users. Role and account-status changes must target a different account. The last active Super Admin must transfer responsibility before deleting their own account. Provider adapter and upstream model identities remain stable. Operators can discover and import models. Super Admins manage provider settings and write-only credentials. The backend creates pinned Secret Manager versions in production and uses isolated in-memory secrets in local mode. See the [provider operations runbook](catalogue.md).
+An Admin can suspend, reactivate, adjust credits for, or reconcile usage for regular users. Role and account-status changes must target a different account. The last active Super Admin must transfer responsibility before deleting their own account. Provider adapter and upstream model identities remain stable. Operators can discover and import models. Super Admins manage provider settings and write-only credentials. The backend stores AES-256-GCM encrypted credential versions in a restricted PostgreSQL schema; only isolated test fixtures use in-memory secrets. See the [provider operations runbook](catalogue.md).
 
 ## Runtime settings and flags
 

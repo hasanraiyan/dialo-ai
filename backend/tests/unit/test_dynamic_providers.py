@@ -1,16 +1,16 @@
 import asyncio
-import base64
 import socket
 from uuid import UUID
 
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.catalogue import endpoints
 from app.catalogue.discovery import discover
 from app.catalogue.models import Provider
-from app.catalogue.secrets import CredentialUnavailable, GoogleSecrets, MemorySecrets
+from app.catalogue.secrets import CredentialUnavailable, MemorySecrets
 from app.catalogue.service import SelectedCredential
 from app.live.protocol import LiveError
 from app.live.upstream import gemini_connection
@@ -152,50 +152,17 @@ async def test_gemini_discovery_pagination_and_redaction() -> None:
 @pytest.mark.asyncio
 async def test_local_store_versions_isolation_and_revocation() -> None:
     store, isolated = MemorySecrets(), MemorySecrets()
-    current = await store.create(CREDENTIAL, KEY)
-    assert await store.access(current) == KEY
-    with pytest.raises(CredentialUnavailable):
-        await isolated.access(current)
-    next_key = SecretStr("isolated-second-fake-key")
-    rotated = await store.rotate(current, next_key)
-    await store.destroy(current)
-    with pytest.raises(CredentialUnavailable):
-        await store.access(current)
-    assert await store.access(rotated) == next_key
-    await store.remove(rotated)
-    with pytest.raises(CredentialUnavailable):
-        await store.access(rotated)
-
-
-@pytest.mark.asyncio
-async def test_secret_manager_scope_and_compensating_cleanup() -> None:
-    calls = []
-    secret = "dialo-provider-" + CREDENTIAL.hex
-    parent = f"projects/123456/secrets/{secret}"
-
-    def upstream(request: httpx.Request) -> httpx.Response:
-        calls.append((request.method, request.url.path))
-        if request.url.host == "169.254.169.254":
-            assert request.headers["Metadata-Flavor"] == "Google"
-            return httpx.Response(
-                200,
-                json={"access_token": "fixture-workload-identity", "expires_in": 300},
-                headers={"Metadata-Flavor": "Google"},
-            )
-        assert request.url.host == "secretmanager.googleapis.com"
-        assert request.headers["Authorization"] == "Bearer fixture-workload-identity"
-        if request.url.path.endswith(":addVersion"):
-            assert base64.b64encode(KEY.get_secret_value().encode()) in request.content
-            return httpx.Response(503, text=KEY.get_secret_value())
-        return httpx.Response(200, json={})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
-        store = GoogleSecrets(http, "123456")
-        with pytest.raises(CredentialUnavailable) as error:
-            await store.create(CREDENTIAL, KEY)
-        assert KEY.get_secret_value() not in str(error.value)
-        assert calls[-1] == ("DELETE", f"/v1/{parent}")
-        before = calls.copy()
+    async with AsyncSession() as db:
+        current = await store.create(db, CREDENTIAL, KEY)
+        assert await store.access(db, current, CREDENTIAL) == KEY
         with pytest.raises(CredentialUnavailable):
-            await store.access(f"projects/654321/secrets/{secret}/versions/1")
-        assert calls == before
+            await isolated.access(db, current, CREDENTIAL)
+        next_key = SecretStr("isolated-second-fake-key")
+        rotated = await store.rotate(db, current, CREDENTIAL, next_key)
+        await store.destroy(db, current, CREDENTIAL)
+        with pytest.raises(CredentialUnavailable):
+            await store.access(db, current, CREDENTIAL)
+        assert await store.access(db, rotated, CREDENTIAL) == next_key
+        await store.remove(db, CREDENTIAL)
+        with pytest.raises(CredentialUnavailable):
+            await store.access(db, rotated, CREDENTIAL)
