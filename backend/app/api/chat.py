@@ -39,6 +39,7 @@ _ERRORS: dict[str, tuple[int, str, str]] = {
         "Cloud chat requires a Dialo Android session.",
     ),
     "inactive_user": (403, "permission_error", "Your Dialo account cannot send chat requests."),
+    "feature_disabled": (403, "permission_error", "This Dialo Cloud feature is disabled."),
     "model_not_found": (404, "invalid_request_error", "This model is unavailable."),
     "invalid_chat_payload": (
         400,

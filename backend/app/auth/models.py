@@ -51,7 +51,8 @@ class DeviceSession(Base):
             "(revoked_at IS NULL) = (revocation_reason IS NULL)", name="ck_sessions_revocation"
         ),
         CheckConstraint(
-            "revocation_reason IN ('logout', 'owner', 'replay', 'account_deleted')",
+            "revocation_reason IN ('logout', 'owner', 'replay', "
+            "'account_deleted', 'account_suspended')",
             name="ck_sessions_revocation_reason",
         ),
         Index("ix_sessions_owner_created", "user_id", "created_at", "id"),

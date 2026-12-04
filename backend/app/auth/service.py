@@ -24,6 +24,7 @@ from app.auth.types import (
     Purpose,
     Role,
 )
+from app.control.models import RuntimeConfig
 from app.core.identifiers import new_uuid7
 
 
@@ -52,6 +53,28 @@ class TokenPair:
 
 def _usable(session: DeviceSession, now: datetime) -> bool:
     return session.revoked_at is None and session.expires_at > now
+
+
+async def lock_active_principal(
+    db: AsyncSession,
+    identity: AccessIdentity,
+    *,
+    read: bool = False,
+) -> Principal:
+    # Lock the account first, then its session.
+    lock = {"read": True} if read else True
+    user = await db.get(User, identity.user_id, with_for_update=lock, populate_existing=True)
+    if user is None or user.status != AccountStatus.ACTIVE:
+        raise InvalidCredential
+    session = await db.get(
+        DeviceSession,
+        identity.session_id,
+        with_for_update=lock,
+        populate_existing=True,
+    )
+    if session is None or session.user_id != user.id or not _usable(session, datetime.now(UTC)):
+        raise InvalidCredential
+    return Principal(user, session)
 
 
 class AuthService:
@@ -155,18 +178,6 @@ class AuthService:
                 raise InvalidCredential
             return Principal(user, session)
 
-    async def _lock_active(self, db: AsyncSession, identity: AccessIdentity) -> Principal:
-        # Every mutation locks the account first, then the affected session.
-        user = await db.get(User, identity.user_id, with_for_update=True, populate_existing=True)
-        if user is None or user.status != AccountStatus.ACTIVE:
-            raise InvalidCredential
-        session = await db.get(
-            DeviceSession, identity.session_id, with_for_update=True, populate_existing=True
-        )
-        if session is None or session.user_id != user.id or not _usable(session, datetime.now(UTC)):
-            raise InvalidCredential
-        return Principal(user, session)
-
     async def refresh(self, db: AsyncSession, token: str, client: Client) -> TokenPair:
         if not re.fullmatch(REFRESH_PATTERN, token):
             raise InvalidCredential
@@ -181,7 +192,7 @@ class AuthService:
             ).one_or_none()
             if owner is None:
                 raise InvalidCredential
-            principal = await self._lock_active(db, AccessIdentity(*owner))
+            principal = await lock_active_principal(db, AccessIdentity(*owner))
             session = principal.session
             if session.client != client:
                 raise InvalidCredential
@@ -215,7 +226,7 @@ class AuthService:
 
     async def revoke(self, db: AsyncSession, access: AccessIdentity, target: UUID | None) -> bool:
         async with db.begin():
-            principal = await self._lock_active(db, access)
+            principal = await lock_active_principal(db, access)
             session = principal.session
             if target is not None and target != session.id:
                 other = await db.scalar(
@@ -237,7 +248,8 @@ class AuthService:
         proof = await self.google.verify(google_token, client)
         subject = self.tokens.google_subject(proof.issuer, proof.subject)
         async with db.begin():
-            principal = await self._lock_active(db, access)
+            await db.get(RuntimeConfig, 1, with_for_update=True)
+            principal = await lock_active_principal(db, access)
             user = principal.user
             if (
                 principal.session.client != client
@@ -248,6 +260,20 @@ class AuthService:
             await self._consume_challenge(
                 db, proof.nonce, client, Purpose.DELETE_ACCOUNT, principal.session.id
             )
+            if (
+                user.role == Role.SUPER_ADMIN
+                and await db.scalar(
+                    select(User.id)
+                    .where(
+                        User.id != user.id,
+                        User.role == Role.SUPER_ADMIN,
+                        User.status == AccountStatus.ACTIVE,
+                    )
+                    .limit(1)
+                )
+                is None
+            ):
+                raise InvalidCredential
             now = datetime.now(UTC)
             user.status = AccountStatus.DELETED
             user.deleted_at = now

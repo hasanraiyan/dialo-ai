@@ -27,10 +27,8 @@ class AuthBodyLimit:
         is_account_deletion = method == "DELETE" and path == "/api/v1/me"
         is_conversation_upload = method == "POST" and path == "/api/v1/conversations"
         is_preference_update = method == "PATCH" and path == "/api/v1/preferences"
-        is_content_access = (
-            method == "POST"
-            and path.startswith("/api/v1/admin/users/")
-            and path.endswith("/content-access")
+        is_admin_body = method in {"POST", "PUT", "PATCH", "DELETE"} and path.startswith(
+            "/api/v1/admin/"
         )
         is_trace_upload = method == "POST" and path == "/api/v1/traces/ingest"
         if scope["type"] == "http" and (
@@ -39,11 +37,11 @@ class AuthBodyLimit:
             or is_conversation_upload
             or is_trace_upload
             or is_preference_update
-            or is_content_access
+            or is_admin_body
         ):
             limit = (
                 _BODY_LIMIT
-                if is_auth_body or is_account_deletion or is_preference_update or is_content_access
+                if is_auth_body or is_account_deletion or is_preference_update or is_admin_body
                 else _CONVERSATION_BODY_LIMIT
                 if is_conversation_upload
                 else _TRACE_BODY_LIMIT

@@ -90,6 +90,7 @@ async def execute(
         while True:
             await asyncio.sleep(5)
             await check()
+            await flight.credits.check_running(flight.user, flight.id, flight.required)
 
     job = asyncio.create_task(flight.run(check))
     client = asyncio.create_task(disconnect(request))
@@ -105,7 +106,14 @@ async def execute(
             authorization.result()
         else:
             failure = ProviderError("client_disconnected")
-    except (CreditError, ProviderError, InvalidCredential, SQLAlchemyError, OSError) as error:
+    except (
+        CreditError,
+        ProviderError,
+        InvalidCredential,
+        SQLAlchemyError,
+        OSError,
+        TimeoutError,
+    ) as error:
         failure = error
     finally:
         with CancelScope(shield=True):
@@ -126,7 +134,7 @@ async def execute(
             error_code = failure.code
         elif isinstance(failure, CreditError):
             error_code = str(failure)
-        elif isinstance(failure, (InvalidCredential, SQLAlchemyError, OSError)):
+        elif isinstance(failure, (InvalidCredential, SQLAlchemyError, OSError, TimeoutError)):
             error_code = "authorization_unavailable"
     schedule_backend_span(
         request.app.state.trace_sessions,

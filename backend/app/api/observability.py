@@ -5,7 +5,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.auth.http import Current, Db, no_store
+from app.auth.service import lock_active_principal
 from app.auth.types import Client, Role
+from app.control.policy import current_policy
 from app.observability.schemas import (
     ConversationCreate,
     ConversationSummary,
@@ -42,11 +44,12 @@ PageOffset = Annotated[int, Query(ge=0, le=100_000)]
 
 @router.get("/preferences")
 async def preferences(request: Request, principal: Current, db: Db) -> PreferencesView:
+    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
     return await get_preferences(
         db,
         principal.user.id,
-        request.app.state.history_retention_days,
-        request.app.state.trace_retention_days,
+        policy.settings.history_retention_days,
+        policy.settings.trace_retention_days,
     )
 
 
@@ -54,12 +57,13 @@ async def preferences(request: Request, principal: Current, db: Db) -> Preferenc
 async def update_user_preferences(
     patch: PreferencesPatch, request: Request, principal: Current, db: Db
 ) -> PreferencesView:
+    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
     return await update_preferences(
         db,
         principal.user.id,
         patch,
-        request.app.state.history_retention_days,
-        request.app.state.trace_retention_days,
+        policy.settings.history_retention_days,
+        policy.settings.trace_retention_days,
     )
 
 
@@ -77,8 +81,11 @@ async def conversations(
 async def save_conversation(
     payload: ConversationCreate, request: Request, principal: Current, db: Db
 ) -> ConversationView:
+    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+    if not policy.flags.history:
+        raise HTTPException(403, detail="conversation_history_disabled")
     conversation = await create_conversation(
-        db, principal.user.id, payload, request.app.state.history_retention_days
+        db, principal.user.id, payload, policy.settings.history_retention_days
     )
     if conversation is None:
         raise HTTPException(403, detail="conversation_history_disabled")
@@ -104,13 +111,14 @@ async def remove_conversation(conversation_id: UUID, principal: Current, db: Db)
 async def ingest_trace_batch(
     payload: TraceBatch, request: Request, principal: Current, db: Db
 ) -> TraceIngestResult:
-    if principal.session.client != Client.ANDROID:
+    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+    if principal.session.client != Client.ANDROID or not policy.flags.tracing:
         raise HTTPException(403)
     accepted, duplicates, sampled_out, enabled = await ingest_spans(
         db,
         principal.user.id,
         payload,
-        request.app.state.trace_retention_days,
+        policy.settings.trace_retention_days,
         request.app.state.trace_sample_rate,
     )
     if not enabled:
@@ -154,9 +162,11 @@ async def admin_trace_content(
     owner_id: UUID,
     trace_id: UUID,
     request: TraceContentAccess,
+    http_request: Request,
     principal: Current,
     db: Db,
 ) -> list[TraceContentView]:
+    principal = await lock_active_principal(db, principal.identity)
     if principal.user.role not in {Role.ADMIN, Role.SUPER_ADMIN}:
         raise HTTPException(403)
     if not request.reason.strip():
@@ -168,6 +178,7 @@ async def admin_trace_content(
         trace_id,
         request.reason,
         datetime.now(UTC),
+        audit_request_id=UUID(http_request.state.request_id),
     )
     if content is None:
         raise HTTPException(404)

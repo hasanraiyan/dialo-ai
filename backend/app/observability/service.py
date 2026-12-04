@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.models import User
 from app.auth.types import AccountStatus, InvalidCredential
+from app.control.audit import audit
+from app.control.models import RuntimeConfig
 from app.core.identifiers import new_uuid7
 from app.observability.models import (
     Conversation,
@@ -491,6 +493,8 @@ async def access_trace_content(
     trace_id: UUID,
     reason: str,
     now: datetime,
+    *,
+    audit_request_id: UUID | None = None,
 ) -> list[dict[str, object]] | None:
     try:
         await _lock_active_owner(db, owner_id)
@@ -532,6 +536,16 @@ async def access_trace_content(
             accessed_at=now,
         )
     )
+    if audit_request_id is not None:
+        audit(
+            db,
+            actor_id,
+            audit_request_id,
+            "trace.content_access",
+            str(owner_id),
+            redact(reason.strip()),
+            {"trace_id": str(trace_id)},
+        )
     await db.commit()
     return content
 
@@ -555,6 +569,13 @@ async def record_backend_span(
 ) -> None:
     try:
         async with asyncio.timeout(2), sessions() as db:
+            policy = await db.get(RuntimeConfig, 1, with_for_update={"read": True})
+            if policy is not None:
+                if not policy.flags.get("tracing", True):
+                    return
+                retention_days = int(
+                    str(policy.settings.get("trace_retention_days", retention_days))
+                )
             await _lock_active_owner(db, user_id, nowait=True)
             preference = await db.get(TracePreference, user_id)
             if preference is not None and not preference.metadata_enabled:

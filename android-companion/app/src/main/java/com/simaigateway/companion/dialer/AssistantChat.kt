@@ -115,7 +115,42 @@ private class TemporaryModelFailure : IOException("The model is busy right now. 
 object ChatClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    private val cloudHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val JSON = "application/json".toMediaType()
+
+    internal fun streamCloud(
+        session: DialoCloudSession, model: String, system: String,
+        turns: List<Turn>, tools: List<ToolDef>,
+        onRequest: (okhttp3.Call) -> Unit = {},
+        resolveImage: ((ChatImageReference) -> ByteArray)? = null,
+        onDelta: (String) -> Unit,
+    ): Result<ModelOutput> {
+        val request = Request.Builder().url(session.origin.resolve("/api/v1/config")!!)
+            .header("Authorization", "Bearer ${session.accessToken}").build()
+        val call = cloudHttp.newCall(request)
+        if (!AiPower.track(call, call::cancel)) return Result.failure(IOException(AiPower.OFF_MESSAGE))
+        try {
+            onRequest(call)
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val message = if (response.code == 401) "Sign in to Dialo and try again."
+                    else "Dialo Cloud configuration is unavailable."
+                    throw IOException(message)
+                }
+                val body = response.body?.source() ?: throw IOException("Dialo Cloud returned no configuration.")
+                if (body.request(8193L)) throw IOException("Dialo Cloud returned invalid runtime configuration.")
+                DialoCloudConfig.decode(body.readUtf8()).requireEnabled(CloudFeature.CHAT)
+            }
+        } catch (error: IOException) {
+            return Result.failure(error)
+        } finally {
+            AiPower.release(call)
+        }
+        val endpoint = session.origin.resolve("/v1")!!.toString()
+        val provider = AiProvider("dialo-cloud", "Dialo Cloud", ProviderKind.COMPATIBLE, endpoint)
+        return streamTurn(provider, session.accessToken, model, system, turns, tools,
+            onRequest, resolveImage, cloudHttp, managed = true, onDelta = onDelta)
+    }
 
     fun stream(
         p: AiProvider, key: String, model: String, system: String,
@@ -123,6 +158,15 @@ object ChatClient {
         onRequest: (okhttp3.Call) -> Unit = {},
         resolveImage: ((ChatImageReference) -> ByteArray)? = null,
         onDelta: (String) -> Unit
+    ): Result<ModelOutput> = streamTurn(
+        p, key, model, system, turns, tools, onRequest, resolveImage, http, managed = false, onDelta = onDelta,
+    )
+
+    private fun streamTurn(
+        p: AiProvider, key: String, model: String, system: String,
+        turns: List<Turn>, tools: List<ToolDef>, onRequest: (okhttp3.Call) -> Unit,
+        resolveImage: ((ChatImageReference) -> ByteArray)?, client: OkHttpClient,
+        managed: Boolean, onDelta: (String) -> Unit,
     ): Result<ModelOutput> {
         val base = p.baseUrl.trimEnd('/')
         val gemini = p.kind == ProviderKind.GEMINI
@@ -133,7 +177,7 @@ object ChatClient {
         } else null
         val image = try {
             latestUser?.image?.takeIf { resolveImage != null }?.let {
-                if (!supportsChatImage(p, model)) throw IOException("The selected model does not support image input in Dialo.")
+                if (!managed && !supportsChatImage(p, model)) throw IOException("The selected model does not support image input in Dialo.")
                 java.util.Base64.getEncoder().encodeToString(checkNotNull(resolveImage)(it))
             }
         } catch (e: Exception) {
@@ -157,7 +201,7 @@ object ChatClient {
             Request.Builder().url("$base/chat/completions")
                 .header("Authorization", "Bearer $key").post(body.toString().toRequestBody(JSON)).build()
         }
-        val call = http.newCall(req)
+        val call = client.newCall(req)
         if (!AiPower.track(call, call::cancel)) return Result.failure(IOException(AiPower.OFF_MESSAGE))
         val decoder = if (gemini) GeminiChatStream(onDelta) else OpenAiChatStream(onDelta)
         return try {
@@ -329,7 +373,7 @@ object ChatClient {
         val detail = error?.optString("message").orEmpty().take(200)
         if (detail.isNotBlank() && error?.optString("code") in setOf(
                 "unauthorized", "session_ended", "chat_entitlement_required", "inactive_user",
-                "insufficient_credits", "spending_cap",
+                "insufficient_credits", "spending_cap", "feature_disabled",
             )
         ) return detail
         val head = when (code) {

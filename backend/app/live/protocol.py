@@ -25,6 +25,7 @@ CLOSE_CODES = {
     "session_ended": 4401,
     "insufficient_credits": 4402,
     "spending_cap": 4402,
+    "feature_disabled": 4403,
     "android_required": 4403,
     "model_unavailable": 4404,
     "idle_timeout": 4408,
