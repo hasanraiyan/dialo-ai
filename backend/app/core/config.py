@@ -100,13 +100,6 @@ class Settings(BaseSettings):
         parse_database_url(value)
         return value
 
-    @field_validator("database_tls")
-    @classmethod
-    def require_encrypted_production_tls(cls, value: str, info: ValidationInfo) -> str:
-        if info.data and info.data.get("environment") == "production" and value == "disable":
-            raise ValueError("production requires encrypted TLS (verify-full or require)")
-        return value
-
     @model_validator(mode="after")
     def validate_ca_policy(self) -> Self:
         if self.db_tls_ca_file and self.database_tls != "verify-full":

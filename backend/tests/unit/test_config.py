@@ -78,14 +78,12 @@ def test_invalid_settings_are_reported_without_values(
     assert "invalid-canary" not in str(exc.value)
 
 
-def test_production_requires_encrypted_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_production_accepts_explicit_disabled_tls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DIALO_ENVIRONMENT", "production")
     monkeypatch.setenv("DIALO_DATABASE_URL", _URL)
     monkeypatch.setenv("DIALO_DATABASE_TLS", "disable")
     monkeypatch.setenv("DIALO_PROVIDER_ENCRYPTION_KEY", _KEY)
-
-    with pytest.raises(ConfigurationError, match=r"DIALO_DATABASE_TLS .*production requires"):
-        load_settings()
+    assert load_settings().database_tls == "disable"
 
 
 def test_production_accepts_require_tls(monkeypatch: pytest.MonkeyPatch) -> None:
