@@ -134,7 +134,7 @@ async def live(websocket: WebSocket) -> None:
     finally:
         try:
             schedule_backend_span(
-                credits.sessions,
+                websocket.app.state.trace_sessions,
                 principal.user.id,
                 trace_id,
                 backend_span_id,
@@ -155,6 +155,7 @@ async def live(websocket: WebSocket) -> None:
                 None if succeeded or closure.code == "provider_disconnected" else closure.code,
                 websocket.app.state.trace_retention_days,
                 correlation_id=inference_id,
+                sample_rate=websocket.app.state.trace_sample_rate,
             )
             if (
                 websocket.application_state == WebSocketState.CONNECTED

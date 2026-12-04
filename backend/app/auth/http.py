@@ -21,18 +21,29 @@ class AuthBodyLimit:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope.get("path", "")
+        path = scope.get("path", "").rstrip("/")
         method = scope.get("method", "")
         is_auth_body = method == "POST" and path.startswith("/api/v1/auth/")
         is_account_deletion = method == "DELETE" and path == "/api/v1/me"
         is_conversation_upload = method == "POST" and path == "/api/v1/conversations"
+        is_preference_update = method == "PATCH" and path == "/api/v1/preferences"
+        is_content_access = (
+            method == "POST"
+            and path.startswith("/api/v1/admin/users/")
+            and path.endswith("/content-access")
+        )
         is_trace_upload = method == "POST" and path == "/api/v1/traces/ingest"
         if scope["type"] == "http" and (
-            is_auth_body or is_account_deletion or is_conversation_upload or is_trace_upload
+            is_auth_body
+            or is_account_deletion
+            or is_conversation_upload
+            or is_trace_upload
+            or is_preference_update
+            or is_content_access
         ):
             limit = (
                 _BODY_LIMIT
-                if is_auth_body or is_account_deletion
+                if is_auth_body or is_account_deletion or is_preference_update or is_content_access
                 else _CONVERSATION_BODY_LIMIT
                 if is_conversation_upload
                 else _TRACE_BODY_LIMIT

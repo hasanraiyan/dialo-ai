@@ -57,15 +57,22 @@ def create_app(
         retention_task: asyncio.Task[None] | None = None
         try:
             database = Database(config)
+            trace_database = Database(
+                config.model_copy(
+                    update={"db_pool_size": 1, "db_pool_overflow": 0, "db_pool_timeout": 0.2}
+                )
+            )
         except ConfigurationError:
             _logger.error("database_tls_configuration_error")
             raise
         app.state.database = database
+        app.state.trace_sessions = trace_database.sessions
         app.state.history_retention_days = config.history_retention_days
         app.state.trace_retention_days = config.trace_retention_days
+        app.state.trace_sample_rate = config.trace_sample_rate
         if config.environment != "test":
             retention_task = asyncio.create_task(
-                retention_worker(database.sessions, config.retention_cleanup_interval_seconds)
+                retention_worker(trace_database.sessions, config.retention_cleanup_interval_seconds)
             )
         app.state.auth = None
         try:
@@ -105,6 +112,7 @@ def create_app(
                 retention_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await retention_task
+            await trace_database.close()
             await database.close()
 
     app = FastAPI(

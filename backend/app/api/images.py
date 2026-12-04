@@ -129,7 +129,7 @@ async def execute(
         elif isinstance(failure, (InvalidCredential, SQLAlchemyError, OSError)):
             error_code = "authorization_unavailable"
     schedule_backend_span(
-        flight.credits.sessions,
+        request.app.state.trace_sessions,
         flight.user,
         trace_id,
         flight.backend_span_id,
@@ -143,8 +143,8 @@ async def execute(
         usage,
         error_code,
         request.app.state.trace_retention_days,
-        flight.request.options.prompt,
         flight.id,
+        sample_rate=request.app.state.trace_sample_rate,
     )
     headers = {
         "Cache-Control": "no-store",

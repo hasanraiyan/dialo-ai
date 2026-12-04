@@ -23,7 +23,8 @@ from app.observability.models import (
     TraceContentAudit,
     TraceSpan,
 )
-from app.observability.service import purge_expired
+from app.observability.schemas import TraceBatch
+from app.observability.service import ingest_spans, purge_expired, record_backend_span
 from tests.auth_fixtures import WEB_HEADERS, WEB_ORIGIN
 from tests.postgres_fixtures import alembic
 
@@ -363,6 +364,25 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     ).status_code == 204
     assert hooks.erased == [user_id]
+    # A gateway task can finish after account erasure even though its request was authenticated.
+    delayed_span = uuid4()
+    now = datetime.now(UTC)
+    await record_backend_span(
+        database.sessions,
+        user_id,
+        trace_id,
+        delayed_span,
+        span_id,
+        "chat.inference",
+        now,
+        now,
+        "ok",
+        None,
+        None,
+        None,
+        None,
+        30,
+    )
     assert (
         await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     ).status_code == 401
@@ -375,6 +395,7 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         assert erased.status == "deleted" and erased.deleted_at
         assert erased.email is erased.picture_url is erased.display_name is None
         assert await db.get(Conversation, UUID(saved.json()["id"])) is None
+        assert await db.get(TraceSpan, (user_id, delayed_span)) is None
         assert (
             await db.scalar(
                 select(TraceSpan.id).where(TraceSpan.user_id == user_id, TraceSpan.id == span_id)
@@ -624,6 +645,96 @@ async def test_history_trace_consent_ownership_redaction_and_retention(services,
     assert (
         await first.get(f"/api/v1/traces/{protected_trace_id}", headers=owner_headers)
     ).status_code == 404
+
+
+async def test_ingestion_bounds_cross_batch_cycles_and_metadata_only_retries(services, google):
+    client, _, database, _ = services
+    user = await sign_in(client, google, uuid4().hex)
+    headers = bearer(user)
+    trace_id = str(uuid4())
+    first, second, third = (str(uuid4()) for _ in range(3))
+    endpoint = "/api/v1/traces/ingest"
+    assert (
+        await client.post(
+            endpoint,
+            content=b" " * (2_097_152 + 1),
+            headers={
+                **headers,
+                "Content-Type": "application/json",
+            },
+        )
+    ).status_code == 413
+    initial = {
+        "trace_id": trace_id,
+        "span_id": first,
+        "parent_span_id": second,
+        "name": "agent.run",
+    }
+    assert (
+        await client.post(endpoint, json={"spans": [initial]}, headers=headers)
+    ).status_code == 200
+    assert (
+        await client.patch(
+            "/api/v1/preferences", json={"trace_content_enabled": True}, headers=headers
+        )
+    ).status_code == 200
+    body = {
+        "spans": [
+            {
+                "trace_id": trace_id,
+                "span_id": second,
+                "parent_span_id": first,
+                "name": "agent.model",
+            },
+            {
+                "trace_id": trace_id,
+                "span_id": third,
+                "parent_span_id": second,
+                "name": "agent.tool",
+            },
+        ]
+    }
+    # The submitted batch is acyclic by itself. The earlier batch supplied the edge back to second.
+    mixed = await client.post(endpoint, json=body, headers=headers)
+    assert mixed.json() == {"accepted": 2, "duplicates": 0}
+    retry = await client.post(
+        endpoint,
+        json={
+            "spans": [
+                initial | {"content": "do not backfill"},
+                {
+                    "trace_id": trace_id,
+                    "span_id": str(uuid4()),
+                    "name": "agent.tool",
+                },
+            ]
+        },
+        headers=headers,
+    )
+    assert retry.json() == {"accepted": 1, "duplicates": 1}
+
+    trace = (await client.get(f"/api/v1/traces/{trace_id}", headers=headers)).json()
+    parents = {span["span_id"]: span["parent_span_id"] for span in trace["spans"]}
+    assert trace["partial"] is True
+    assert parents[first] is None or parents[second] is None
+    owner_id = UUID((await client.get("/api/v1/me", headers=headers)).json()["id"])
+    async with database.sessions() as db:
+        assert await db.get(TraceContent, (owner_id, UUID(first))) is None
+
+
+async def test_sampling_drops_entire_trace_without_persisting_spans(services, google):
+    client, _, database, _ = services
+    headers = bearer(await sign_in(client, google, uuid4().hex))
+    owner_id = UUID((await client.get("/api/v1/me", headers=headers)).json()["id"])
+    span_id = uuid4()
+    batch = TraceBatch.model_validate(
+        {
+            "spans": [{"trace_id": uuid4(), "span_id": span_id, "name": "agent.run"}],
+        }
+    )
+    async with database.sessions() as db:
+        assert await ingest_spans(db, owner_id, batch, 30, 0) == (0, 0, 1, True)
+        assert await db.get(TraceSpan, (owner_id, span_id)) is None
 
 
 async def test_browser_cookie_csrf_and_logout(services, google):

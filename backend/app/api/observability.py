@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.auth.http import Current, Db, no_store
-from app.auth.types import Role
+from app.auth.types import Client, Role
 from app.observability.schemas import (
     ConversationCreate,
     ConversationSummary,
@@ -15,6 +15,7 @@ from app.observability.schemas import (
     TraceBatch,
     TraceContentAccess,
     TraceContentView,
+    TraceFilters,
     TraceIngestResult,
     TraceSummary,
     TraceView,
@@ -103,22 +104,27 @@ async def remove_conversation(conversation_id: UUID, principal: Current, db: Db)
 async def ingest_trace_batch(
     payload: TraceBatch, request: Request, principal: Current, db: Db
 ) -> TraceIngestResult:
-    accepted, duplicates, enabled = await ingest_spans(
-        db, principal.user.id, payload, request.app.state.trace_retention_days
+    if principal.session.client != Client.ANDROID:
+        raise HTTPException(403)
+    accepted, duplicates, sampled_out, enabled = await ingest_spans(
+        db,
+        principal.user.id,
+        payload,
+        request.app.state.trace_retention_days,
+        request.app.state.trace_sample_rate,
     )
     if not enabled:
         raise HTTPException(403, detail="metadata_tracing_disabled")
-    return TraceIngestResult(accepted=accepted, duplicates=duplicates)
+    return TraceIngestResult(accepted=accepted, duplicates=duplicates, sampled_out=sampled_out)
 
 
 @router.get("/traces")
 async def traces(
     principal: Current,
     db: Db,
-    limit: PageSize = 50,
-    offset: PageOffset = 0,
+    filters: Annotated[TraceFilters, Query()],
 ) -> list[TraceSummary]:
-    rows = await list_traces(db, principal.user.id, datetime.now(UTC), limit, offset)
+    rows = await list_traces(db, principal.user.id, datetime.now(UTC), filters)
     return [TraceSummary.model_validate(row) for row in rows]
 
 
