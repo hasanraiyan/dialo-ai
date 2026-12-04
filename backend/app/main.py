@@ -143,6 +143,8 @@ def create_app(
     app.state.image_timeout = config.image_timeout_seconds
     app.state.chat_timeout = config.chat_timeout_seconds
     app.state.readiness_timeout = config.readiness_timeout
+    app.add_middleware(AuthBodyLimit)
+    app.add_middleware(RequestMiddleware)
     if config.auth is not None:
         app.add_middleware(
             CORSMiddleware,
@@ -164,8 +166,6 @@ def create_app(
                 "X-Dialo-Backend-Span-ID",
             ],
         )
-    app.add_middleware(AuthBodyLimit)
-    app.add_middleware(RequestMiddleware)
     app.add_exception_handler(HTTPException, handle_http_error)
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.add_exception_handler(InvalidCredential, invalid_credential)

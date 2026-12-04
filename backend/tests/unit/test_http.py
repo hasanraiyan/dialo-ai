@@ -6,11 +6,15 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 
+from app.auth.settings import AuthSettings
+from app.core.config import Settings
 from app.core.identifiers import new_uuid7
 from app.core.logging import JsonFormatter, request_id_context
+from app.main import create_app
+from tests.auth_fixtures import WEB_ORIGIN
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,3 +159,20 @@ async def test_request_context_is_isolated_under_concurrency(
     for response, expected in zip(responses, ids, strict=True):
         assert response.headers["x-request-id"] == expected
         assert response.json() == {"state": expected, "context": expected}
+
+
+async def test_cors_headers_are_preserved_on_unhandled_500_responses(
+    settings: Settings, auth_settings: AuthSettings
+) -> None:
+    app = create_app(settings.model_copy(update={"auth": auth_settings}))
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("boom")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
+        response = await test_client.get("/boom", headers={"Origin": WEB_ORIGIN})
+
+    assert response.status_code == 500
+    assert response.headers["access-control-allow-origin"] == WEB_ORIGIN
+    assert response.headers["access-control-allow-credentials"] == "true"
