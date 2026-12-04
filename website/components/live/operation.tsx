@@ -6,9 +6,9 @@ import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { apiMessage } from "@/lib/live-api";
 
-export function Operation({ label, description, run, reason = false, destructive = false, children, disabled = false }: {
+export function Operation({ label, description, run, reason = false, destructive = false, children, disabled = false, submitDisabled = false }: {
   label: string; description: string; run: (reason: string) => Promise<void>;
-  reason?: boolean; destructive?: boolean; children?: ReactNode; disabled?: boolean;
+  reason?: boolean; destructive?: boolean; children?: ReactNode; disabled?: boolean; submitDisabled?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [why, setWhy] = useState("");
@@ -20,7 +20,7 @@ export function Operation({ label, description, run, reason = false, destructive
     {children}
     {reason && <label className="block text-sm">Reason<Input maxLength={500} value={why} onChange={(event) => setWhy(event.target.value)} /></label>}
     <ConfirmDialog triggerLabel={label} title={label + "?"} description={description}
-      triggerDisabled={disabled || busy || (reason && !why.trim())} confirmDisabled={busy}
+      triggerDisabled={disabled || submitDisabled || busy || (reason && !why.trim())} confirmDisabled={busy || disabled || submitDisabled}
       confirmVariant={destructive ? "destructive" : "default"}
       onConfirm={async () => {
         if (inFlight.current) return;

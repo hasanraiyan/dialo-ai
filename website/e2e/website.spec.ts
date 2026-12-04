@@ -185,6 +185,29 @@ test("account history, audited credit adjustment, revocation and fresh-proof del
     await expect(adminPage.getByRole("row").filter({ hasText: native.profile.id }).getByText("Grant from isolated browser test")).toBeVisible();
     const wallet = await request.get(v1 + "/wallet", { headers: native.headers });
     expect(await wallet.json()).toMatchObject({ available_microcredits: "16000000" });
+
+    await adminPage.goto("/admin/users");
+    await adminPage.getByLabel("Search accounts").fill(native.profile.id);
+    await adminPage.getByRole("button", { name: "Filter" }).click();
+    const accountRow = adminPage.getByRole("row").filter({ hasText: native.profile.id });
+    await accountRow.getByRole("button", { name: "Manage" }).click();
+    const changeRole = adminPage.getByRole("button", { name: "Change role", exact: true });
+    await changeRole.click();
+    await adminPage.getByLabel("Reason", { exact: true }).fill("Promote the isolated test account");
+    await expect(changeRole).toBeDisabled();
+    await adminPage.getByRole("combobox").selectOption("admin", { timeout: 5000 });
+    await changeRole.click();
+    const changed = adminPage.waitForResponse((response) =>
+      response.request().method() === "PATCH" &&
+      response.url() === api + "/api/v1/admin/users/" + native.profile.id + "/role");
+    await confirm(adminPage);
+    const response = await changed;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON()).toEqual({
+      role: "admin", reason: "Promote the isolated test account",
+    });
+    await expect(accountRow.getByRole("cell", { name: "admin", exact: true })).toBeVisible();
+
   } finally {
     await adminContext.close();
   }

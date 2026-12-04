@@ -139,7 +139,7 @@ function UserActions({ user, close, change, allowed, canChangeRole }: {
     {allowed && <Operation reason label={user.status === "suspended" ? "Reactivate account" : "Suspend account"}
       description="Update the account’s access. Suspension revokes all of its device sessions."
       run={async (reason) => { await change("status", { reason, suspended: user.status !== "suspended" }); close(); }} />}
-    {allowed && canChangeRole && <Operation reason label="Change role" disabled={role === user.role}
+    {allowed && canChangeRole && <Operation reason label="Change role" submitDisabled={role === user.role}
       description={`Assign the ${role} role to this account.`}
       run={async (reason) => { await change("role", { reason, role }); close(); }}>
       <EditorField name="Role" value={role} change={setRole} choices={roles} />
