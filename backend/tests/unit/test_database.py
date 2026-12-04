@@ -43,7 +43,7 @@ def test_unreadable_ca_fails_safely(settings: Settings, tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_lifespan_starts_without_connection_and_disposes_pool(
+async def test_lifespan_starts_without_connection_and_disposes_pools(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect = AsyncMock(side_effect=AssertionError("startup must not connect"))
@@ -56,8 +56,12 @@ async def test_lifespan_starts_without_connection_and_disposes_pool(
     monkeypatch.setattr(AsyncEngine, "dispose", dispose_engine)
     async with app.router.lifespan_context(app):
         engine = app.state.database.engine
+        trace_engine = app.state.trace_sessions.kw["bind"]
+        assert trace_engine is not engine
         connect.assert_not_called()
-    dispose.assert_awaited_once_with(engine)
+    assert dispose.await_count == 2
+    dispose.assert_any_await(engine)
+    dispose.assert_any_await(trace_engine)
 
 
 @pytest.mark.asyncio
