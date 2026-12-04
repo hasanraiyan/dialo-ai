@@ -115,7 +115,7 @@ Set `DIALO_DATABASE_URL` to a `postgresql://` or `postgresql+asyncpg://` URL wit
 | Setting | Default and purpose |
 | --- | --- |
 | `DIALO_APP_NAME`, `DIALO_APP_VERSION`, `DIALO_LOG_LEVEL` | `Dialo Cloud`, `0.1.0`, `INFO` |
-| `DIALO_DATABASE_TLS` | `verify-full` uses system trust, validates the certificate and checks its hostname. `disable` is for isolated development and test instances. |
+| `DIALO_DATABASE_TLS` | `verify-full` uses system trust, validates the certificate and checks its hostname. `require` encrypts without certificate verification. Explicit `disable` is accepted in all environments but sends database traffic unencrypted; use only on a trusted isolated network. Verified TLS remains the production recommendation. |
 | `DIALO_DB_TLS_CA_FILE` | Optional CA PEM path for the database trust store. Mount it read-only for containers. |
 | `DIALO_DB_CONNECT_TIMEOUT`, `DIALO_DB_COMMAND_TIMEOUT`, `DIALO_DB_LOCK_TIMEOUT` | `5`, `15`, `5` seconds for connect, statement/driver command and PostgreSQL lock acquisition |
 | `DIALO_DB_POOL_SIZE`, `DIALO_DB_POOL_OVERFLOW`, `DIALO_DB_POOL_TIMEOUT` | `3` pooled connections, `0` overflow, `3` seconds to obtain a slot under contention |
