@@ -224,11 +224,12 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
     val msgs = AssistantChat.messages
     val markdown = rememberDialoMarkdown()
     val aiOn by AiPower.enabled.collectAsState()
-    val ready = aiOn && AssistantChat.notReady(ctx) == null
+    val setupError = AssistantChat.notReady(ctx)
+    val ready = aiOn && setupError == null
     val status = AssistantChat.status
     val waiting = status == ChatRunStatus.WAITING || status == ChatRunStatus.APPLYING
     val canCompose = ready && loaded && !waiting
-    val imageSupported = AiStore.chat?.let {
+    val imageSupported = DialoCloud.enabled(ctx) || AiStore.chat?.let {
         supportsChatImage(AiStore.provider(it.providerId), it.model)
     } == true
     val vfs = remember(ctx) { VirtualFileSystem.getInstance(ctx) }
@@ -399,7 +400,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                     onValueChange = { input = it },
                     ready = canCompose,
                     placeholder = when {
-                        !ready -> "Choose a model to start"
+                        !ready -> setupError ?: "Choose a model to start"
                         !AssistantChat.loaded -> "Loading chat…"
                         waiting -> "Review the rule card above"
                         else -> "Message Dialo AI"
