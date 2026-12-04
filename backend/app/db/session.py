@@ -24,6 +24,11 @@ def create_engine(settings: Settings, *, migrations: bool = False) -> AsyncEngin
                 "Unable to load database TLS trust from DIALO_DB_TLS_CA_FILE."
             ) from None
 
+    elif settings.database_tls == "require":
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.check_hostname = False
+        tls.verify_mode = ssl.CERT_NONE
+
     pool_options = (
         {"poolclass": NullPool}
         if migrations
