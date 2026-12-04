@@ -1,46 +1,16 @@
 import { notFound } from "next/navigation";
-import type { ComponentType } from "react";
+import { LiveUser } from "@/components/live/user";
+import { dashboardMode } from "../_preview";
 
-import {
-  ModelsView,
-  UsageView,
-  TransactionsView,
-} from "@/components/dashboard/activity-views";
-import {
-  AccountView,
-  PreferencesView,
-  ProfileView,
-  SessionsView,
-  SignInView,
-  TracesView,
-} from "@/components/dashboard/dashboard-account";
-import { CreditsView } from "@/components/dashboard/dashboard-overview";
-import { ConversationsView } from "@/components/dashboard/history-views";
+const sections = new Set(["credits", "models", "usage", "transactions", "conversations",
+  "sessions", "profile", "preferences", "account", "traces", "sign-in"]);
 
-import { requireDashboardPreview } from "../_preview";
-
-const sections = {
-  credits: CreditsView,
-  models: ModelsView,
-  usage: UsageView,
-  transactions: TransactionsView,
-  conversations: ConversationsView,
-  sessions: SessionsView,
-  profile: ProfileView,
-  preferences: PreferencesView,
-  account: AccountView,
-  traces: TracesView,
-  "sign-in": SignInView,
-} satisfies Record<string, ComponentType>;
-
-function isDashboardSection(section: string): section is keyof typeof sections {
-  return Object.hasOwn(sections, section);
-}
-
-export default async function DashboardSectionPage({ params }: { params: Promise<{ section: string }> }) {
-  await requireDashboardPreview();
+export default async function DashboardSectionPage({ params }: PageProps<"/dashboard/[section]">) {
   const { section } = await params;
-  if (!isDashboardSection(section)) notFound();
-  const View = sections[section];
-  return <View />;
+  if (!sections.has(section)) notFound();
+  if ((await dashboardMode()).kind === "mock" && process.env.NODE_ENV === "development") {
+    const { PreviewSection } = await import("@/components/dashboard/preview-section");
+    return <PreviewSection section={section} />;
+  }
+  return <LiveUser section={section} />;
 }

@@ -42,7 +42,7 @@ from app.control.schemas import (
     SettingsWrite,
     Settlement,
     SpendView,
-    Starter,
+    StarterView,
     StatusChange,
     UsageView,
     UserView,
@@ -95,10 +95,12 @@ async def admin_policy(request: Request, db: AsyncSession) -> AdminPolicy:
     policy = await current_policy(db, request.app.state.control_defaults, lock=True)
     latest = await db.scalar(select(StarterPolicy).order_by(StarterPolicy.id.desc()).limit(1))
     defaults = request.app.state.credits.config
+    starter_amount = latest.amount if latest else defaults.starter_microcredits
     return AdminPolicy(
         **policy.model_dump(),
-        starter=Starter(
-            amount_microcredits=latest.amount if latest else defaults.starter_microcredits,
+        starter=StarterView(
+            amount_microcredits=starter_amount,
+            amount_microcredits_exact=str(starter_amount),
             expiry_days=latest.expiry_days if latest else defaults.starter_expiry_days,
         ),
     )
@@ -623,8 +625,12 @@ async def change_settings(
             "version": row.version,
             "before": before.settings.model_dump(mode="json"),
             "after": row.settings,
-            "starter_before": before.starter.model_dump(mode="json"),
-            "starter_after": (body.starter or before.starter).model_dump(mode="json"),
+            "starter_before": before.starter.model_dump(
+                mode="json", exclude={"amount_microcredits_exact"}
+            ),
+            "starter_after": (body.starter or before.starter).model_dump(
+                mode="json", exclude={"amount_microcredits_exact"}
+            ),
         },
     )
     await db.commit()

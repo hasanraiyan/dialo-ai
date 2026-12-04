@@ -1,6 +1,6 @@
 # Dialo Cloud authentication
 
-Phase 2 serves Google identity and Dialo device sessions under `/api/v1`. Android and the browser use the same account lookup. Android’s manual dialer, device tools and BYOK settings remain independent of Cloud authentication. The existing Android and website code have no live Dialo sign-in wiring. The backend contract is covered with mocked Google key retrieval and real PostgreSQL.
+Phase 2 serves Google identity and Dialo device sessions under `/api/v1`. Android and the browser use the same account lookup. Android’s manual dialer, device tools and BYOK settings remain independent of Cloud authentication. The website uses this browser contract with Google Identity Services. The backend contract is covered with signed test proofs, controlled Google key retrieval, and real PostgreSQL.
 
 ## Configuration
 
@@ -76,7 +76,7 @@ Request a challenge directly from the API. Pass its nonce to Credential Manager'
 
 Deletion requires a fresh Google credential for the same account and a nonce minted specifically for deletion by the current session. This proves account control again through Google. The transaction marks the account deleted, clears its profile and device labels, revokes every session and removes their credential digests. The retained keyed identity tombstone prevents the deleted identity from signing in or registering again. A repeat request with revoked credentials receives `401` and does not rerun the deletion hook.
 
-The transactional erasure hook is currently a no-op. Future history and trace erasure and legally required ledger retention belong there or in durable work scheduled in the same database transaction. External erasure, backup retention, and tombstone retention policy require release review. Cloud deletion leaves Android-local data under the user's device controls.
+The transactional erasure hook removes Cloud history, trace spans and diagnostic content, and preferences. Retained ledger records are pseudonymized. External erasure, backup retention, and tombstone retention policy require release review. Cloud deletion leaves Android-local data under the user's device controls.
 
 ## Validation and release checks
 

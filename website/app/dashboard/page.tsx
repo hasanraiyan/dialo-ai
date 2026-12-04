@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
-
-import { DashboardOverview } from "@/components/dashboard/dashboard-overview";
-
-import { requireDashboardPreview } from "./_preview";
+import { LiveUser } from "@/components/live/user";
+import { dashboardMode } from "./_preview";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
 export default async function UserDashboardPage() {
-  await requireDashboardPreview();
-  return <DashboardOverview />;
+  if ((await dashboardMode()).kind === "mock" && process.env.NODE_ENV === "development") {
+    const { DashboardOverview } = await import("@/components/dashboard/dashboard-overview");
+    return <DashboardOverview />;
+  }
+  return <LiveUser section="overview" />;
 }

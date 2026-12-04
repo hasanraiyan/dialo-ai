@@ -14,7 +14,10 @@ export default function Page() {
       <Section title="Dialo Cloud (planned beta)">Sign in to use eligible models through Dialo’s managed service. The planned beta uses usage credits and quotas. Model availability, credit allocations, and access dates are pending. Paid plans and top-ups are outside the beta scope.</Section>
       </div>
       <Section title="What stays on Android">Dialo runs the assistant and authorized device actions on your phone in either mode. Cloud is planned to route model requests. Cloud conversation history and sharing prompt or response content in diagnostic traces are separate opt-ins. The plan also includes sanitized operational trace metadata by default.</Section>
-      <TextLink href="/download">Check beta availability</TextLink>
+      <div className="flex flex-wrap gap-4">
+        <TextLink href="/dashboard">Open Cloud dashboard</TextLink>
+        <TextLink href="/download">Check beta availability</TextLink>
+      </div>
     </PublicPage>
   );
 }

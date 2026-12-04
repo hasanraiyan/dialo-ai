@@ -189,13 +189,14 @@ describe("dashboard account overview and settings", () => {
     });
   });
 
-  it("renders profile and trace placeholders and only rehearses real account actions", async () => {
+  it("renders profile and trace waterfall and only rehearses real account actions", async () => {
     const user = userEvent.setup();
     const { show, services } = preview(<ProfileView />);
     expect(await screen.findByText("amina.demo@dialo.example")).toBeVisible();
     const before = await services.account.getProfile();
     show(<TracesView />);
-    expect(await screen.findByText(/Trace details arrive in Phase 11E/)).toBeVisible();
+    await user.click((await screen.findAllByRole("button", { name: "Inspect" }))[0]);
+    expect(screen.getByRole("region", { name: "Trace waterfall" })).toBeVisible();
     expect(await screen.findByText("req_demo_01")).toBeVisible();
     show(<AccountView />);
     expect(await screen.findByRole("button", { name: /^Delete account$/ })).toBeDisabled();

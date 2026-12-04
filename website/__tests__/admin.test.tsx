@@ -186,13 +186,13 @@ describe("credit, analytics and trace previews", () => {
     show(<AdminTraces />);
     await screen.findByText("trace_demo_01");
     expect(screen.getByText("req_demo_01")).toBeVisible();
-    const detailLinks = screen.getAllByRole("button", { name: "Phase 11E" });
+    const detailLinks = screen.getAllByRole("button", { name: "Inspect" });
     expect(detailLinks).toHaveLength(5);
-    expect(detailLinks.every((button) => button.hasAttribute("disabled"))).toBe(true);
-    expect(screen.getByText(/No request prompts, responses, messages, transcripts/)).toBeVisible();
+    await user.click(detailLinks[0]);
+    expect(screen.getByRole("region", { name: "Trace waterfall" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("trace_demo_06")).toBeVisible();
-    expect(screen.queryByText("trace_demo_01")).not.toBeInTheDocument();
+    expect(screen.queryByRole("row", { name: /trace_demo_01/ })).not.toBeInTheDocument();
   });
 });
 

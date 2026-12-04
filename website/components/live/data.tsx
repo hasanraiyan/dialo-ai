@@ -1,0 +1,94 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import { useSession } from "./session";
+import { apiMessage, queryString } from "@/lib/live-api";
+import { Button } from "@/components/ui/button";
+import { DashboardHeading } from "@/components/dashboard/dashboard-primitives";
+
+export { DashboardHeading as Heading };
+
+export function useData<T>(path: string, revision = 0) {
+  const { api } = useSession();
+  const [attempt, setAttempt] = useState(0);
+  const key = JSON.stringify([path, revision, attempt]);
+  const [result, setResult] = useState<{ key: string; data?: T; error?: string }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.request<T>(path, { signal: controller.signal }).then((data) => {
+      if (!controller.signal.aborted) setResult({ key, data });
+    }).catch((error) => {
+      if (!controller.signal.aborted) setResult({ key, error: apiMessage(error) });
+    });
+    return () => controller.abort();
+  }, [api, key, path]);
+  return { ...(result?.key === key ? result : {}), reload: () => setAttempt((value) => value + 1) };
+}
+
+export function Data<T>({ path, revision, children }: { path: string; revision?: number; children: (data: T) => ReactNode }) {
+  const result = useData<T>(path, revision);
+  if (result.error) return <div className="space-y-2"><p role="alert">{result.error}</p><Button variant="outline" onClick={result.reload}>Retry</Button></div>;
+  if (result.data === undefined) return <p role="status">Loading…</p>;
+  return children(result.data);
+}
+
+export function Records<T>({ path, revision, columns, row, rowKey, cursor = false }: {
+  path: string; revision?: number; columns: string[]; row: (item: T) => ReactNode[];
+  rowKey: (item: T) => string; cursor?: boolean;
+}) {
+  return <RecordPages key={path} {...{ path, revision, columns, row, rowKey, cursor }} />;
+}
+
+function RecordPages<T>({ path, revision, columns, row, rowKey, cursor }: {
+  path: string; revision?: number; columns: string[]; row: (item: T) => ReactNode[];
+  rowKey: (item: T) => string; cursor: boolean;
+}) {
+  const [pages, setPages] = useState<string[]>([]);
+  const size = 25;
+  const query = queryString({ limit: size, ...(cursor ? { before: pages.at(-1) } : { offset: pages.length * size }) });
+  return <Data<T[] | { items: T[]; next_cursor: string | null }>
+    path={path + (path.includes("?") ? "&" + query.slice(1) : query)} revision={revision}>
+    {(data) => {
+      const items = Array.isArray(data) ? data : data.items;
+      const next = Array.isArray(data) ? items.length === size ? String(pages.length + 1) : null : data.next_cursor;
+      return <>
+        <RecordTable {...{ items, columns, row, rowKey }} />
+        {(next || pages.length > 0) && <div className="flex gap-2">
+          <Button variant="outline" disabled={!pages.length} onClick={() => setPages(pages.slice(0, -1))}>Previous</Button>
+          <Button variant="outline" disabled={!next} onClick={() => { if (next) setPages([...pages, next]); }}>Next</Button>
+        </div>}
+      </>;
+    }}
+  </Data>;
+}
+
+export function RecordTable<T>({ items, columns, row, rowKey }: {
+  items: T[]; columns: string[]; row: (item: T) => ReactNode[]; rowKey: (item: T) => string;
+}) {
+  if (!items.length) return <p>No records found.</p>;
+  return <div className="overflow-x-auto rounded-lg border"><table className="w-full text-left text-sm">
+    <thead className="bg-muted"><tr>{columns.map((column) => <th className="p-3" scope="col" key={column}>{column}</th>)}</tr></thead>
+    <tbody>{items.map((item) => <tr className="border-t" key={rowKey(item)}>
+      {row(item).map((value, index) => <td className="p-3 align-top" key={columns[index]}>{value}</td>)}
+    </tr>)}</tbody>
+  </table></div>;
+}
+
+export function Fields({ values }: { values: Record<string, ReactNode> }) {
+  return <dl className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2">
+    {Object.entries(values).map(([label, value]) => <div key={label} className="min-w-0">
+      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dd className="break-words">{value ?? "Unavailable"}</dd>
+    </div>)}
+  </dl>;
+}
+
+export function date(value: string | null) {
+  if (!value) return "Unavailable";
+  const timestamp = new Date(value);
+  return Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString() : "Unavailable";
+}
+
+export function metrics(values: Record<string, string | number> | null, suffix = "") {
+  return values ? Object.entries(values).map(([unit, value]) => `${value}${suffix} / ${unit.replaceAll("_", " ")}`).join(", ") : "Unavailable";
+}
