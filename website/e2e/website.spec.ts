@@ -336,11 +336,13 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
   await page.goto("/admin/providers");
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await page.getByRole("button", { name: "Add provider" }).click();
-  await page.getByLabel("Provider ID", { exact: true }).fill(provider);
-  await page.getByLabel("Display name", { exact: true }).fill("Browser fixture provider");
-  await page.getByLabel("HTTPS API base URL", { exact: true }).fill("https://providers.example.test/v1/");
+  const createDialog = page.getByRole("dialog", { name: "New provider" });
+  await createDialog.getByLabel("Provider ID", { exact: true }).fill(provider);
+  await createDialog.getByLabel("Display name", { exact: true }).fill("Browser fixture provider");
+  await createDialog.getByLabel("HTTPS API base URL", { exact: true }).fill("https://providers.example.test/v1/");
+  await createDialog.getByLabel("Reason", { exact: true }).fill("Onboard browser fixture provider");
   const creation = page.waitForResponse((response) => response.url() === providerAPI && response.request().method() === "PUT");
-  await perform(page, "Save provider", "Onboard browser fixture provider");
+  await createDialog.getByRole("button", { name: "Save provider", exact: true }).click();
   const created = await creation;
   expect(created.ok()).toBe(true);
   expect(created.request().headers()["x-dialo-csrf"]).toBe("1");
@@ -348,50 +350,69 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
   await expect(page.getByRole("button", { name: "Enable provider" })).toBeDisabled();
 
   await page.getByRole("button", { name: "Configure provider" }).click();
-  await page.getByLabel("Display name", { exact: true }).fill("Browser managed provider");
-  await perform(page, "Save provider", "Review fixture endpoint settings");
+  const editDialog = page.getByRole("dialog", { name: "Provider configuration" });
+  await editDialog.getByLabel("Display name", { exact: true }).fill("Browser managed provider");
+  await editDialog.getByLabel("Reason", { exact: true }).fill("Review fixture endpoint settings");
+  await editDialog.getByRole("button", { name: "Save provider", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Browser managed provider" })).toBeVisible();
 
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const createdKey = page.waitForResponse((response) => response.url() === providerAPI + "/credentials" && response.request().method() === "POST");
-  await perform(page, "Add credential", "Install initial fixture key", async () => {
-    await page.getByLabel("Credential label").fill("Primary fixture key");
-    const password = page.getByLabel("Provider API key");
-    await expect(password).toHaveAttribute("type", "password");
-    await password.fill(key);
-  });
+  await page.getByRole("button", { name: "Add credential", exact: true }).click();
+  const addKeyDialog = page.getByRole("dialog", { name: "Add credential" });
+  await addKeyDialog.getByLabel("Credential label").fill("Primary fixture key");
+  const password = addKeyDialog.getByLabel("Provider API key");
+  await expect(password).toHaveAttribute("type", "password");
+  await password.fill(key);
+  await addKeyDialog.getByLabel("Reason", { exact: true }).fill("Install initial fixture key");
+  await addKeyDialog.getByRole("button", { name: "Add credential", exact: true }).click();
   const keyResponse = await createdKey;
   expect(keyResponse.ok()).toBe(true);
   expect(await keyResponse.text()).not.toContain(key);
   await expect(page.getByText("Primary fixture key", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Provider API key")).toHaveCount(0);
 
-  await perform(page, "Add credential", "Register a disabled spare key", async () => {
-    await page.getByLabel("Credential label").fill("Spare fixture key");
-    await page.getByLabel("Provider API key").fill("e2e-provider-spare-key");
-    await page.getByRole("checkbox", { name: "Activate immediately" }).uncheck();
-  });
+  await page.getByRole("button", { name: "Add credential", exact: true }).click();
+  const spareKeyDialog = page.getByRole("dialog", { name: "Add credential" });
+  await spareKeyDialog.getByLabel("Credential label").fill("Spare fixture key");
+  await spareKeyDialog.getByLabel("Provider API key").fill("e2e-provider-spare-key");
+  await spareKeyDialog.getByRole("checkbox", { name: "Activate immediately" }).uncheck();
+  await spareKeyDialog.getByLabel("Reason", { exact: true }).fill("Register a disabled spare key");
+  await spareKeyDialog.getByRole("button", { name: "Add credential", exact: true }).click();
   await expect(page.getByText("Spare fixture key", { exact: true })).toBeVisible();
-  await perform(page, "Activate credential", "Exercise key activation");
+
   const spare = page.getByRole("listitem").filter({ hasText: "Spare fixture key" });
+  await spare.getByRole("button", { name: "Actions for Spare fixture key" }).click();
+  await page.getByRole("menuitem", { name: "Activate credential", exact: true }).click();
+  const activateDialog = page.getByRole("dialog", { name: "Activate credential?" });
+  await activateDialog.getByLabel("Reason", { exact: true }).fill("Exercise key activation");
+  await activateDialog.getByRole("button", { name: "Activate credential", exact: true }).click();
   await expect(spare.getByText("Active", { exact: true })).toBeVisible();
-  await spare.getByRole("button", { name: "Disable credential", exact: true }).click();
-  await page.getByLabel("Reason", { exact: true }).fill("Exercise key disabling");
-  await spare.getByRole("button", { name: "Disable credential", exact: true }).click();
-  await confirm(page);
+
+  await spare.getByRole("button", { name: "Actions for Spare fixture key" }).click();
+  await page.getByRole("menuitem", { name: "Disable credential", exact: true }).click();
+  const disableCredDialog = page.getByRole("dialog", { name: "Disable credential?" });
+  await disableCredDialog.getByLabel("Reason", { exact: true }).fill("Exercise key disabling");
+  await disableCredDialog.getByRole("button", { name: "Disable credential", exact: true }).click();
   await expect(spare.getByText("Disabled", { exact: true })).toBeVisible();
-  await spare.getByRole("button", { name: "Revoke credential", exact: true }).click();
-  await page.getByLabel("Reason", { exact: true }).fill("Retire spare key");
-  await spare.getByRole("button", { name: "Revoke credential", exact: true }).click();
-  await confirm(page);
+
+  await spare.getByRole("button", { name: "Actions for Spare fixture key" }).click();
+  await page.getByRole("menuitem", { name: "Revoke credential", exact: true }).click();
+  const revokeDialog = page.getByRole("dialog", { name: "Revoke credential?" });
+  await revokeDialog.getByLabel("Reason", { exact: true }).fill("Retire spare key");
+  await revokeDialog.getByRole("button", { name: "Revoke credential", exact: true }).click();
   await expect(spare.getByText("Revoked", { exact: true })).toBeVisible();
 
+  await page.getByRole("tab", { name: "Discovery", exact: true }).click();
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText(/Connection verified/)).toBeVisible();
   await page.getByRole("button", { name: "Fetch models" }).click();
   await page.getByRole("checkbox", { name: /demo-chat/ }).check();
-  await perform(page, "Import selected (1)", "Import fixture model as a draft", async () => {
-    await expect(page.getByLabel("Public model ID for demo-chat")).toHaveValue(model);
-  });
+  await page.getByRole("button", { name: "Import selected (1)", exact: true }).click();
+  const importDialog = page.getByRole("dialog", { name: "Import selected (1)" });
+  await expect(importDialog.getByLabel("Public model ID for demo-chat")).toHaveValue(model);
+  await importDialog.getByLabel("Reason", { exact: true }).fill("Import fixture model as a draft");
+  await importDialog.getByRole("button", { name: "Import selected (1)", exact: true }).click();
   await expect(page.getByText(`Imported ${model}.`, { exact: false })).toBeVisible();
   expect((await request.get(v1 + "/models/" + model)).status()).toBe(404);
 
@@ -423,7 +444,10 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
   await page.goto("/admin/providers");
   const providerRow = page.getByRole("row").filter({ hasText: provider });
   await providerRow.getByRole("button", { name: "Open provider" }).click();
-  await perform(page, "Enable provider", "Enable verified fixture provider");
+  await page.getByRole("button", { name: "Enable provider", exact: true }).click();
+  const enableDialog = page.getByRole("dialog", { name: "Enable provider?" });
+  await enableDialog.getByLabel("Reason", { exact: true }).fill("Enable verified fixture provider");
+  await enableDialog.getByRole("button", { name: "Enable provider", exact: true }).click();
   await expect(page.getByRole("button", { name: "Disable provider" })).toBeVisible();
 
   await page.goto("/admin/models");
@@ -494,21 +518,29 @@ test("Super Admin onboards a provider, imports and prices a model, and rotates i
 
   await page.goto("/admin/providers");
   await providerRow.getByRole("button", { name: "Open provider" }).click();
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const rotatedKey = page.waitForResponse((response) => response.url().endsWith("/rotate") && response.request().method() === "POST");
-  await perform(page, "Rotate credential", "Rotate browser fixture key", async () => {
-    await page.getByLabel("Provider API key").fill(nextKey);
-  });
+  await page.getByRole("button", { name: "Actions for Primary fixture key" }).click();
+  await page.getByRole("menuitem", { name: "Rotate credential", exact: true }).click();
+  const rotateDialog = page.getByRole("dialog", { name: "Rotate credential" });
+  await rotateDialog.getByLabel("Provider API key").fill(nextKey);
+  await rotateDialog.getByLabel("Reason", { exact: true }).fill("Rotate browser fixture key");
+  await rotateDialog.getByRole("button", { name: "Rotate credential", exact: true }).click();
   const rotation = await rotatedKey;
   expect(rotation.ok()).toBe(true);
   expect(await rotation.text()).not.toContain(nextKey);
   expect((await request.post(loopback + "/_test/provider-rotation")).ok()).toBe(true);
   expect((await chat()).ok()).toBe(true);
-  await perform(page, "Disable provider", "Block new requests for fixture provider");
+  await page.getByRole("tab", { name: "Overview", exact: true }).click();
+  await page.getByRole("button", { name: "Disable provider", exact: true }).click();
+  const disableProviderDialog = page.getByRole("dialog", { name: "Disable provider?" });
+  await disableProviderDialog.getByLabel("Reason", { exact: true }).fill("Block new requests for fixture provider");
+  await disableProviderDialog.getByRole("button", { name: "Disable provider", exact: true }).click();
   await expect(page.getByRole("button", { name: "Enable provider" })).toBeVisible();
   expect((await request.get(v1 + "/models/" + model)).status()).toBe(404);
   expect((await chat()).ok()).toBe(false);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole("region", { name: "Provider details" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Browser managed provider" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.goto("/admin/audit");

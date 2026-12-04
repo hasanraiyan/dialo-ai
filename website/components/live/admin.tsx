@@ -456,10 +456,14 @@ export function LiveAdmin({ section }: { section: string }) {
   const refresh = () => setRevision((current) => current + 1);
   const reload = () => mutationNotice(refresh, setNotice);
   if (section === "traces") return <TraceDirectory admin />;
-  const sections: Record<string, { title: string; content: ReactNode }> = {
+  const sections: Record<string, { title: string; description?: string; content: ReactNode }> = {
     overview: { title: "Operations overview", content: <Overview revision={revision} /> },
     users: { title: "Accounts", content: <Users {...{ revision, reload }} /> },
-    providers: { title: "Providers", content: <Providers {...{ revision, reload }} /> },
+    providers: {
+      title: "Providers",
+      description: "Manage upstream LLM providers, write-only API credentials, and model discovery.",
+      content: <Providers {...{ revision, reload }} />,
+    },
     models: { title: "Model catalogue", content: <Models {...{ revision, reload }} /> },
     pricing: { title: "Versioned model pricing", content: <PricingPanel {...{ revision, reload }} /> },
     credits: { title: "Credits and reconciliation", content: <CreditsPanel {...{ revision, reload }} /> },
@@ -467,8 +471,8 @@ export function LiveAdmin({ section }: { section: string }) {
     settings: { title: "Settings and flags", content: <SettingsPanel revision={revision} reload={refresh} /> },
     audit: { title: "Audit log", content: <AuditLog revision={revision} /> },
   };
-  const { title, content } = sections[section] ?? sections.overview;
-  return <section className="space-y-4"><Heading title={title} />
+  const { title, description, content } = sections[section] ?? sections.overview;
+  return <section className="space-y-4"><Heading title={title} description={description} />
     {notice && <Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>}
     {content}
   </section>;

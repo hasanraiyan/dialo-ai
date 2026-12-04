@@ -36,12 +36,20 @@ async function openProvider(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("heading", { name: provider.display_name });
 }
 
-async function confirm(user: ReturnType<typeof userEvent.setup>, action: string, reason: string) {
-  const button = screen.getByRole("button", { name: action });
+async function openRotateDialog(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: "Credentials" }));
+  expect(await screen.findByText(/••••4321/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: `Actions for ${credential.label}` }));
+  await user.click(await screen.findByRole("menuitem", { name: "Rotate credential" }));
+  return screen.getByRole("dialog");
+}
+
+async function confirmDialog(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, action: string, reason: string) {
+  const button = within(dialog).getByRole("button", { name: action });
   expect(button).toBeDisabled();
-  await user.type(screen.getByLabelText("Reason", { exact: true }), reason);
+  await user.type(within(dialog).getByLabelText(/Reason/), reason);
+  expect(button).toBeEnabled();
   await user.click(button);
-  await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Confirm" }));
 }
 
 describe("live provider management", () => {
@@ -55,7 +63,9 @@ describe("live provider management", () => {
     await openProvider(user);
     expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Configure provider" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Credentials" })).toBeNull();
     expect(session.api.request.mock.calls.some(([url]) => String(url).startsWith(path + "/credentials"))).toBe(false);
+    await user.click(screen.getByRole("tab", { name: "Discovery" }));
     await user.click(screen.getByRole("button", { name: "Test connection" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Dialo Cloud rejected the submitted values.");
   });
@@ -69,13 +79,12 @@ describe("live provider management", () => {
       return data(url, options);
     });
     await openProvider(user);
-    expect(await screen.findByText(/••••4321/)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
-    const secret = screen.getByLabelText("Provider API key");
+    const dialog = await openRotateDialog(user);
+    const secret = within(dialog).getByLabelText(/Provider API key/);
     expect(secret).toHaveAttribute("type", "password");
     expect(secret).toHaveValue("");
     fireEvent.change(secret, { target: { value: "fixture-only-rotated-key" } });
-    await confirm(user, "Rotate credential", "Replace fixture key");
+    await confirmDialog(user, dialog, "Rotate credential", "Replace fixture key");
     expect(session.api.request).toHaveBeenCalledWith(path + "/credentials/demo/rotate", {
       method: "POST", body: { key: "fixture-only-rotated-key", reason: "Replace fixture key" },
     });
@@ -90,14 +99,16 @@ describe("live provider management", () => {
     const user = userEvent.setup();
     session.profile.role = "super_admin";
     await openProvider(user);
-    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
-    const secret = screen.getByLabelText("Provider API key");
+    const dialog = await openRotateDialog(user);
+    const secret = within(dialog).getByLabelText(/Provider API key/);
     fireEvent.change(secret, { target: { value: "fixture-only-cancelled-key" } });
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByLabelText("Provider API key")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
-    expect(screen.getByLabelText("Provider API key")).toHaveValue("");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText(/Provider API key/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${credential.label}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rotate credential" }));
+    expect(screen.getByLabelText(/Provider API key/)).toHaveValue("");
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
   });
@@ -105,14 +116,16 @@ describe("live provider management", () => {
   it("clears an entered key when its credential editor unmounts", async () => {
     const user = userEvent.setup();
     session.profile.role = "super_admin";
-    await openProvider(user);
-    await user.click(screen.getByRole("button", { name: "Rotate credential" }));
-    const secret = screen.getByLabelText("Provider API key");
+    const { unmount } = render(<LiveAdmin section="providers" />);
+    await user.click(await screen.findByRole("button", { name: "Open provider" }));
+    await screen.findByRole("heading", { name: provider.display_name });
+    const dialog = await openRotateDialog(user);
+    const secret = within(dialog).getByLabelText(/Provider API key/);
     fireEvent.change(secret, { target: { value: "fixture-only-unmounted-key" } });
 
-    await user.click(screen.getByRole("button", { name: "Close details" }));
+    unmount();
     expect(secret).toHaveValue("");
-    expect(screen.queryByLabelText("Provider API key")).toBeNull();
+    expect(screen.queryByLabelText(/Provider API key/)).toBeNull();
   });
 
   it("previews paginated models and imports only the explicitly selected drafts", async () => {
@@ -127,13 +140,15 @@ describe("live provider management", () => {
       return data(url, options);
     });
     await openProvider(user);
+    await user.click(screen.getByRole("tab", { name: "Discovery" }));
     await user.click(screen.getByRole("button", { name: "Fetch models" }));
     expect(await screen.findByRole("checkbox", { name: /First model/ })).toBeVisible();
     expect(screen.queryByRole("button", { name: /Import selected/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Next models" }));
     await user.click(await screen.findByRole("checkbox", { name: /Second model/ }));
     await user.click(screen.getByRole("button", { name: "Import selected (1)" }));
-    await confirm(user, "Import selected (1)", "Validate selection");
+    const dialog = screen.getByRole("dialog");
+    await confirmDialog(user, dialog, "Import selected (1)", "Validate selection");
     expect(session.api.request).toHaveBeenCalledWith(path + "/discover", expect.objectContaining({
       method: "POST", body: { cursor: "fixture-cursor", limit: 25 },
     }));
