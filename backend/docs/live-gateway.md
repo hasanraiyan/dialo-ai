@@ -33,9 +33,9 @@ at each turn and is renewed incrementally.
 - One active lease per account is enforced across instances. The gateway checks
   session status and spending caps periodically. The client and provider pumps
   apply backpressure, with a short bound on individual writes.
-- Configure `DIALO_LIVE_TIMEOUT_SECONDS` up to 480 seconds and
-  `DIALO_LIVE_IDLE_TIMEOUT_SECONDS` up to 120 seconds. Defaults are 240 seconds
-  and 45 seconds respectively. A lower model session limit wins. Set the Cloud Run
+- Configure the Live session duration in **Admin → Settings & flags** up to 480
+  seconds (default 240). Set `DIALO_LIVE_IDLE_TIMEOUT_SECONDS` up to 120 seconds
+  (default 45) for the transport idle deadline. A lower model session limit wins. Set the Cloud Run
   request timeout high enough to cover the session plus setup and cleanup. Keep
   HTTP/1.1 WebSocket upgrades available at the edge.
 - A native `goAway` warning is relayed, then the sockets close. A new session

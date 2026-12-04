@@ -53,28 +53,14 @@ class Credits:
         sessions: async_sessionmaker[AsyncSession],
         catalogue: Catalogue,
         config: CreditSettings,
-        policy_defaults: Settings | None = None,
     ) -> None:
         self.sessions = sessions
         self.catalogue = catalogue
         self.config = config
-        self.policy_defaults = policy_defaults
-
-    async def runtime_policy(self, db: AsyncSession) -> Policy | None:
-        if self.policy_defaults is None:
-            return None
-        defaults = self.policy_defaults.model_copy(
-            update=self.config.model_dump(include=set(Settings.model_fields))
-        )
-        return await current_policy(db, defaults)
-
-    async def _runtime_credits(self, db: AsyncSession) -> CreditSettings:
-        policy = await self.runtime_policy(db)
-        return policy.settings.credit_settings(self.config) if policy else self.config
 
     @staticmethod
     def _quotas(
-        config: CreditSettings,
+        config: Settings,
         user_id: UUID,
         model_id: str,
         capability: Capability,
@@ -109,23 +95,20 @@ class Credits:
         db: AsyncSession,
         item: Reservation,
         now: datetime,
+        policy: Policy,
         required: frozenset[Capability] = frozenset(),
         *,
         preview: bool = False,
     ) -> datetime:
         capability = Capability(item.capability)
-        config = self.config
+        config = policy.settings
         deadline = item.deadline
-        policy = await self.runtime_policy(db)
-        if policy is not None:
-            if not policy.flags.allows(capability):
-                raise CreditError("feature_disabled")
-            config = policy.settings.credit_settings(self.config)
-            if capability is Capability.LIVE:
-                deadline = min(
-                    deadline,
-                    item.created_at + timedelta(seconds=policy.settings.live_session_seconds),
-                )
+        if not policy.flags.allows(capability):
+            raise CreditError("feature_disabled")
+        if capability is Capability.LIVE:
+            deadline = min(
+                deadline, item.created_at + timedelta(seconds=config.live_session_seconds)
+            )
         try:
             model, _, _ = await self.catalogue.lookup(
                 db, item.model_id, capability, preview=preview
@@ -154,9 +137,11 @@ class Credits:
         )
         if any(window.requests > quotas[window.scope] for window in windows):
             raise CreditError("rate_limited")
-        for budget in await lock_budgets(db, config, item.provider_id):
-            if budget.cap <= 0 or budget.spent + budget.reserved > budget.cap:
-                raise CreditError("spending_cap")
+        for budget in await lock_budgets(db, item.provider_id, config):
+            with localcontext() as context:
+                context.prec = 50
+                if budget.cap <= 0 or budget.spent + budget.reserved > budget.cap:
+                    raise CreditError("spending_cap")
         return deadline
 
     async def reserve(
@@ -177,6 +162,11 @@ class Credits:
         if not 1 <= duration_seconds <= 3600 or not maximum or not any(maximum.values()):
             raise CreditError("invalid_reservation")
         async with self.sessions.begin() as db:
+            # Admin operations take the same row exclusively before locking account rows.
+            policy = await current_policy(db, lock=True)
+            config = policy.settings
+            if not policy.flags.allows(capability):
+                raise CreditError("feature_disabled")
             await self._check_active(db, user_id)
             wallet = await lock_wallet(db, user_id)
             now = await clock(db)
@@ -226,14 +216,8 @@ class Credits:
             time_limit = model.limits.get("max_session_seconds")
             if time_limit is not None and duration_seconds > time_limit:
                 raise CreditError("model_limit")
-            config = self.config
-            policy = await self.runtime_policy(db)
-            if policy is not None:
-                if not policy.flags.allows(capability):
-                    raise CreditError("feature_disabled")
-                if capability is Capability.LIVE:
-                    duration_seconds = min(duration_seconds, policy.settings.live_session_seconds)
-                config = policy.settings.credit_settings(self.config)
+            if capability is Capability.LIVE:
+                duration_seconds = min(duration_seconds, config.live_session_seconds)
             quotas = self._quotas(config, user_id, model.id, capability)
             if credential is not None and key_limit is not None:
                 quotas[f"credential:{credential.id}"] = key_limit
@@ -278,15 +262,17 @@ class Credits:
         provider_id: str,
         credits: int,
         cost: Decimal,
-        config: CreditSettings,
+        config: Settings,
     ) -> dict[str, int]:
         if wallet.available == 0 or credits > wallet.available:
             raise CreditError("insufficient_credits")
-        budgets = await lock_budgets(db, config, provider_id)
-        for budget in budgets:
-            if budget.cap <= 0 or budget.spent + budget.reserved + cost > budget.cap:
-                raise CreditError("spending_cap")
-            budget.reserved += cost
+        budgets = await lock_budgets(db, provider_id, config)
+        with localcontext() as context:
+            context.prec = 50
+            for budget in budgets:
+                if budget.cap <= 0 or budget.spent + budget.reserved + cost > budget.cap:
+                    raise CreditError("spending_cap")
+                budget.reserved += cost
         allocations = await allocate(db, wallet, credits)
         wallet.reserved += credits
         return allocations
@@ -320,12 +306,13 @@ class Credits:
     ) -> datetime:
         """Commit this transition before sending upstream. Enforce the returned stop deadline."""
         async with self.sessions.begin() as db:
+            policy = await current_policy(db, lock=True)
             await self._check_active(db, user_id)
             _, item = await self._owned(db, user_id, request_id)
             if item.state != "held" or item.deadline <= await clock(db):
                 raise CreditError("reservation_not_startable")
             deadline = await self._check_dispatch(
-                db, item, await clock(db), required, preview=preview
+                db, item, await clock(db), policy, required, preview=preview
             )
             item.state = "started"
             return deadline
@@ -339,10 +326,13 @@ class Credits:
         preview: bool = False,
     ) -> None:
         async with self.sessions.begin() as db:
+            policy = await current_policy(db, lock=True)
             await self._check_active(db, user_id)
             _, item = await self._owned(db, user_id, request_id)
             if item.state == "started":
-                await self._check_dispatch(db, item, await clock(db), required, preview=preview)
+                await self._check_dispatch(
+                    db, item, await clock(db), policy, required, preview=preview
+                )
 
     async def extend_live(
         self, user_id: UUID, request_id: UUID, maximum: dict[UsageUnit, int]
@@ -351,6 +341,7 @@ class Credits:
         if not maximum or any(type(value) is not int or value < 0 for value in maximum.values()):
             raise CreditError("invalid_usage_units")
         async with self.sessions.begin() as db:
+            policy = await current_policy(db, lock=True)
             await self._check_active(db, user_id)
             wallet, item = await self._owned(db, user_id, request_id)
             now = await clock(db)
@@ -360,7 +351,7 @@ class Credits:
                 or now >= item.deadline
             ):
                 raise CreditError("live_session_inactive")
-            await self._check_dispatch(db, item, now)
+            await self._check_dispatch(db, item, now, policy)
             if maximum == item.maximum_units:
                 return
             if any(
@@ -379,7 +370,7 @@ class Credits:
                 item.provider_id,
                 credits - item.credits,
                 cost - item.provider_cost,
-                await self._runtime_credits(db),
+                policy.settings,
             )
             combined = dict(item.allocations)
             for grant_id, amount in allocations.items():
@@ -423,6 +414,7 @@ class Credits:
 
     async def check_live(self, user_id: UUID, request_id: UUID) -> None:
         async with self.sessions.begin() as db:
+            policy = await current_policy(db, lock=True)
             await self._check_active(db, user_id)
             _, item = await self._owned(db, user_id, request_id)
             lease = await db.get(LiveLease, user_id)
@@ -434,7 +426,7 @@ class Credits:
                 or item.deadline <= await clock(db)
             ):
                 raise CreditError("live_session_inactive")
-            await self._check_dispatch(db, item, await clock(db))
+            await self._check_dispatch(db, item, await clock(db), policy)
 
     async def mark_live_pending(self, user_id: UUID, request_id: UUID) -> None:
         """Retain an uncertain hold after the caller has closed its live transport."""
@@ -471,7 +463,7 @@ class Credits:
         item.credits -= charged
         item.allocations = allocations
         reserved_cost = min(item.provider_cost, cost)
-        for budget in await lock_budgets(db, await self._runtime_credits(db), item.provider_id):
+        for budget in await lock_budgets(db, item.provider_id):
             with localcontext() as context:
                 context.prec = 50
                 budget.reserved -= reserved_cost
@@ -640,7 +632,7 @@ class Credits:
             raise RuntimeError("Credit hold allocation is inconsistent.")
         wallet.reserved -= item.credits
         if actual_cost is not None:
-            for budget in await lock_budgets(db, await self._runtime_credits(db), item.provider_id):
+            for budget in await lock_budgets(db, item.provider_id):
                 with localcontext() as context:
                     context.prec = 50
                     budget.reserved -= item.provider_cost

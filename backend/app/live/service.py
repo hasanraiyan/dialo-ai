@@ -16,6 +16,7 @@ from app.auth.types import InvalidCredential
 from app.catalogue.adapters import ProviderError
 from app.catalogue.schemas import Capability, PricingInput, UsageUnit
 from app.catalogue.service import RoutingSnapshot, SelectedCredential
+from app.control.policy import current_policy
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
 from app.live.protocol import (
@@ -55,7 +56,7 @@ class LiveTarget:
         }
 
 
-async def target_for(credits: Credits, setup: Setup, session_seconds: int) -> LiveTarget:
+async def target_for(credits: Credits, setup: Setup) -> LiveTarget:
     async with credits.sessions() as db:
         model, provider, price = await credits.catalogue.lookup(
             db, setup.public_model, Capability.LIVE
@@ -73,11 +74,10 @@ async def target_for(credits: Credits, setup: Setup, session_seconds: int) -> Li
             or not set(LIVE_UNITS) <= rates.keys()
         ):
             raise LiveError("model_unavailable")
-        policy = await credits.runtime_policy(db)
-        if policy is not None:
-            if not policy.flags.live:
-                raise LiveError("feature_disabled")
-            session_seconds = policy.settings.live_session_seconds
+        policy = await current_policy(db)
+        if not policy.flags.live:
+            raise LiveError("feature_disabled")
+        session_seconds = policy.settings.live_session_seconds
         payload = setup.upstream(model.upstream_id, output_limit)
         credential = await credits.catalogue.credential(db, provider)
         duration = min(session_seconds, model.limits.get("max_session_seconds") or session_seconds)

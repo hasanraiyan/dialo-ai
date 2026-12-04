@@ -2,7 +2,6 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
@@ -18,10 +17,9 @@ from app.auth.types import Client
 from app.catalogue.models import ProviderCredential, ProviderSecret
 from app.catalogue.schemas import Capability
 from app.catalogue.secrets import CredentialUnavailable, PostgresSecrets
-from app.control.models import AuditEvent
+from app.control.models import AuditEvent, RuntimeConfig
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
-from app.credits.config import CreditSettings
 from app.credits.models import Wallet
 from app.credits.service import Credits
 from app.credits.wallet import CreditError
@@ -30,7 +28,7 @@ from app.main import create_app
 from app.observability.models import TraceSpan
 from app.observability.service import record_backend_span
 from tests.live_fixtures import MODEL, seed_device, seed_model
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 ADMIN = "/api/v1/admin"
@@ -80,16 +78,7 @@ def schema(integration_settings: Settings) -> Iterator[Settings]:
 
 @pytest_asyncio.fixture
 async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterator[Control]:
-    settings = schema.model_copy(
-        update={
-            "auth": auth_settings,
-            "credits": CreditSettings(
-                starter_microcredits=10_000_000,
-                global_cap_usd=Decimal("10"),
-                provider_caps_usd={"gemini": Decimal("10")},
-            ),
-        }
-    )
+    settings = schema.model_copy(update={"auth": auth_settings})
     app = create_app(settings)
     async with (
         app.router.lifespan_context(app),
@@ -97,6 +86,13 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
     ):
         credits = app.state.credits
         await seed_model(credits)
+        async with credits.sessions.begin() as db:
+            row = await db.get(RuntimeConfig, 1)
+            assert row is not None
+            original = row.settings
+            await seed_billing_policy(
+                db, starter=10_000_000, global_cap_usd="10", provider_caps_usd={"gemini": "10"}
+            )
         accounts = []
         for role in ("user", "admin", "super_admin"):
             account, _, token = await seed_device(credits, auth_settings)
@@ -105,8 +101,15 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
             accounts.append(Account(account, {"Authorization": f"Bearer {token}"}))
         yield Control(client, credits, *accounts)
         async with credits.sessions.begin() as db:
-            await db.execute(
-                text("UPDATE runtime_config SET version = 0, flags = '{}', settings = '{}'")
+            await db.merge(
+                RuntimeConfig(
+                    id=1,
+                    version=0,
+                    flags={},
+                    settings=original,
+                    starter_microcredits=0,
+                    starter_expiry_days=None,
+                )
             )
 
 
@@ -414,6 +417,66 @@ async def test_concurrent_super_admin_role_changes_recheck_the_actor(control: Co
     assert sorted(response.status_code for response in responses) == [200, 403]
 
 
+async def test_billing_settings_are_versioned_and_audited_across_instances(
+    control: Control, schema: Settings, auth_settings: AuthSettings
+) -> None:
+    path = f"{ADMIN}/settings"
+    original = await control.settings()
+    payload = {
+        "version": original["version"],
+        "settings": original["settings"] | {"global_cap_usd": "0.0000000001"},
+        "starter": {"amount_microcredits": "9000000000000000000", "expiry_days": 7},
+        "reason": "Approve a bounded rollout",
+    }
+    headers = control.super_admin.headers
+    assert (
+        await control.api.patch(path, headers=control.admin.headers, json=payload)
+    ).status_code == 403
+    assert (
+        await control.api.patch(path, headers=headers, json=payload | {"reason": " "})
+    ).status_code == 422
+    assert (await control.patch_settings(provider_caps_usd={"unknown": "1"})).status_code == 422
+    assert (await control.patch_settings(global_cap_usd=0.25)).status_code == 422
+
+    replica = create_app(schema.model_copy(update={"auth": auth_settings}))
+    async with (
+        replica.router.lifespan_context(replica),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=replica), base_url="http://test"
+        ) as client,
+    ):
+        first, second = await asyncio.gather(
+            control.api.patch(path, headers=headers, json=payload),
+            client.patch(path, headers=headers, json=payload),
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 409]
+        other = await client.get(path, headers=headers)
+        assert other.json() == await control.settings()
+        saved = other.json()
+        assert saved["version"] == original["version"] + 1
+        assert saved["settings"]["global_cap_usd"] == "0.0000000001"
+        assert saved["starter"]["amount_microcredits_exact"] == "9000000000000000000"
+
+    events = await control.api.get(
+        f"{ADMIN}/audit",
+        headers=headers,
+        params={"action": "settings.configure", "actor_id": str(control.super_admin.id)},
+    )
+    assert events.status_code == 200
+    [event] = events.json()
+    assert event["change"]["before"] == original["settings"]
+    assert event["change"]["after"] == saved["settings"]
+    assert event["change"]["changed_fields"] == ["global_cap_usd", "starter"]
+    assert event["reason"] == payload["reason"]
+    assert event["request_id"] and event["created_at"]
+
+    async with control.credits.sessions.begin() as db:
+        await db.execute(text("DELETE FROM runtime_config"))
+    missing = await control.api.get(path, headers=headers)
+    assert missing.status_code == 503
+    assert missing.json()["error"]["code"] == "billing_policy_unavailable"
+
+
 async def test_trace_settlement_is_scoped_to_backend_spans_and_owner(control: Control) -> None:
     request_id = await reserve(control)
     trace_id, span_id, native_span_id, foreign_span_id = (uuid4() for _ in range(4))
@@ -437,7 +500,6 @@ async def test_trace_settlement_is_scoped_to_backend_spans_and_owner(control: Co
             "gemini",
             None,
             None,
-            30,
             request_id,
         )
     native = await control.api.post(

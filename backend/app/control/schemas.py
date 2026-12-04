@@ -28,7 +28,7 @@ from app.catalogue.schemas import (
     UpstreamID,
     UsageUnit,
 )
-from app.control.policy import Flags, Policy, Settings
+from app.control.policy import Flags, Policy, Settings, StarterSettings
 from app.credits.config import MAX_SUBUNITS, MAX_UNITS
 
 
@@ -207,11 +207,20 @@ class LedgerView(BaseModel):
 
 
 class Starter(Input):
-    amount_microcredits: Annotated[ExactMicrocreditInput, Field(ge=0, le=MAX_SUBUNITS)]
+    amount_microcredits: Annotated[
+        StrictInt,
+        Field(ge=0, le=MAX_SUBUNITS),
+        BeforeValidator(
+            lambda value: (
+                int(value) if isinstance(value, str) and fullmatch(r"[0-9]{1,19}", value) else value
+            ),
+            json_schema_input_type=int | str,
+        ),
+    ]
     expiry_days: Annotated[StrictInt, Field(ge=1, le=3650)] | None
 
 
-class StarterView(Starter):
+class StarterView(StarterSettings):
     amount_microcredits_exact: str
 
 

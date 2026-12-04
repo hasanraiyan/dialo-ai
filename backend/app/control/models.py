@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, Integer, String, Text, Uuid
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -10,11 +10,20 @@ from app.db.base import Base
 
 class RuntimeConfig(Base):
     __tablename__ = "runtime_config"
+    __table_args__ = (
+        CheckConstraint(
+            "starter_microcredits BETWEEN 0 AND 9000000000000000000 "
+            "AND (starter_expiry_days IS NULL OR starter_expiry_days BETWEEN 1 AND 3650)",
+            name="ck_runtime_starter_policy",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     version: Mapped[int]
     settings: Mapped[dict[str, object]] = mapped_column(JSONB)
     flags: Mapped[dict[str, bool]] = mapped_column(JSONB)
+    starter_microcredits: Mapped[int] = mapped_column(BigInteger)
+    starter_expiry_days: Mapped[int | None]
 
 
 class AuditEvent(Base):

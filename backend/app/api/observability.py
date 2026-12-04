@@ -43,8 +43,8 @@ PageOffset = Annotated[int, Query(ge=0, le=100_000)]
 
 
 @router.get("/preferences")
-async def preferences(request: Request, principal: Current, db: Db) -> PreferencesView:
-    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+async def preferences(principal: Current, db: Db) -> PreferencesView:
+    policy = await current_policy(db, lock=True)
     return await get_preferences(
         db,
         principal.user.id,
@@ -55,9 +55,9 @@ async def preferences(request: Request, principal: Current, db: Db) -> Preferenc
 
 @router.patch("/preferences")
 async def update_user_preferences(
-    patch: PreferencesPatch, request: Request, principal: Current, db: Db
+    patch: PreferencesPatch, principal: Current, db: Db
 ) -> PreferencesView:
-    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+    policy = await current_policy(db, lock=True)
     return await update_preferences(
         db,
         principal.user.id,
@@ -79,9 +79,9 @@ async def conversations(
 
 @router.post("/conversations", status_code=201)
 async def save_conversation(
-    payload: ConversationCreate, request: Request, principal: Current, db: Db
+    payload: ConversationCreate, principal: Current, db: Db
 ) -> ConversationView:
-    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+    policy = await current_policy(db, lock=True)
     if not policy.flags.history:
         raise HTTPException(403, detail="conversation_history_disabled")
     conversation = await create_conversation(
@@ -111,7 +111,7 @@ async def remove_conversation(conversation_id: UUID, principal: Current, db: Db)
 async def ingest_trace_batch(
     payload: TraceBatch, request: Request, principal: Current, db: Db
 ) -> TraceIngestResult:
-    policy = await current_policy(db, request.app.state.control_defaults, lock=True)
+    policy = await current_policy(db, lock=True)
     if principal.session.client != Client.ANDROID or not policy.flags.tracing:
         raise HTTPException(403)
     accepted, duplicates, sampled_out, enabled = await ingest_spans(

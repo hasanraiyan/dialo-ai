@@ -1,5 +1,6 @@
 """Loopback-only HTTPS test server with signed fixture Google proofs."""
 
+import asyncio
 import os
 from uuid import UUID
 
@@ -12,10 +13,10 @@ from app.auth.google import GoogleVerifier
 from app.auth.models import User
 from app.auth.types import Client
 from app.core.config import Settings
-from app.credits.config import CreditSettings
+from app.db.session import Database
 from app.main import create_app
 from tests.auth_fixtures import GoogleAuthority, make_auth_settings
-from tests.postgres_fixtures import alembic, isolated_url
+from tests.postgres_fixtures import alembic, isolated_url, seed_billing_policy
 
 WEB = "https://app.dialo.localhost:3443"
 
@@ -26,6 +27,15 @@ class Proof(BaseModel):
     client: Client
 
 
+async def seed(settings: Settings) -> None:
+    database = Database(settings)
+    try:
+        async with database.sessions.begin() as db:
+            await seed_billing_policy(db, starter=15_000_000)
+    finally:
+        await database.close()
+
+
 def main() -> None:
     auth = make_auth_settings().model_copy(update={"browser_origins": (WEB,)})
     settings = Settings(
@@ -33,9 +43,9 @@ def main() -> None:
         database_url=isolated_url(os.environ["DIALO_TEST_DATABASE_URL"]),
         database_tls="disable",
         auth=auth,
-        credits=CreditSettings(starter_microcredits=15_000_000),
     )
     alembic(settings, "upgrade", "head")
+    asyncio.run(seed(settings))
     google = GoogleAuthority()
     provider = httpx.AsyncClient(transport=httpx.MockTransport(google.fetch))
     rotated = False

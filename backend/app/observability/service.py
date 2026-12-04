@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.auth.models import User
 from app.auth.types import AccountStatus, InvalidCredential
 from app.control.audit import audit
-from app.control.models import RuntimeConfig
+from app.control.policy import PolicyUnavailable, current_policy
 from app.core.identifiers import new_uuid7
 from app.credits.models import Reservation
 from app.observability.models import (
@@ -587,23 +587,18 @@ async def record_backend_span(
     provider: str | None,
     usage: dict[str, int] | None,
     error_code: str | None,
-    retention_days: int,
     correlation_id: UUID | None = None,
 ) -> None:
     try:
         async with asyncio.timeout(2), sessions() as db:
-            policy = await db.get(RuntimeConfig, 1, with_for_update={"read": True})
-            if policy is not None:
-                if not policy.flags.get("tracing", True):
-                    return
-                retention_days = int(
-                    str(policy.settings.get("trace_retention_days", retention_days))
-                )
+            policy = await current_policy(db, lock=True)
+            if not policy.flags.tracing:
+                return
             await _lock_active_owner(db, user_id, nowait=True)
             preference = await db.get(TracePreference, user_id)
             if preference is not None and not preference.metadata_enabled:
                 return
-            expires_at = ended_at + timedelta(days=retention_days)
+            expires_at = ended_at + timedelta(days=policy.settings.trace_retention_days)
             db.add(
                 TraceSpan(
                     user_id=user_id,
@@ -629,7 +624,7 @@ async def record_backend_span(
             await db.commit()
     except InvalidCredential:
         return
-    except (SQLAlchemyError, OSError, TimeoutError):
+    except (PolicyUnavailable, SQLAlchemyError, OSError, TimeoutError):
         _LOG.warning("trace_backend_span_write_failed", extra={"trace_id": str(trace_id)})
 
 
@@ -647,7 +642,6 @@ def schedule_backend_span(
     provider: str | None,
     usage: dict[str, int] | None,
     error_code: str | None,
-    retention_days: int,
     correlation_id: UUID | None = None,
     *,
     sample_rate: float = 1,
@@ -671,7 +665,6 @@ def schedule_backend_span(
             provider,
             usage,
             error_code,
-            retention_days,
             correlation_id,
         )
     )

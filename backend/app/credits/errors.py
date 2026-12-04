@@ -1,0 +1,2 @@
+class CreditError(Exception):
+    pass

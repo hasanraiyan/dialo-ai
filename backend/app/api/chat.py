@@ -78,6 +78,7 @@ _ERRORS: dict[str, tuple[int, str, str]] = {
     "upstream_timeout": (504, "server_error", "The model took too long to respond."),
     "authorization_unavailable": (503, "server_error", "Dialo could not verify your session."),
     "accounting_unavailable": (503, "server_error", "Dialo could not finalize this request."),
+    "billing_policy_unavailable": (503, "server_error", "Dialo's runtime policy is unavailable."),
     "credential_unavailable": (503, "server_error", "The selected provider is unavailable."),
     "reservation_not_startable": (
         409,
@@ -345,7 +346,6 @@ async def chat(request: Request, db: Db) -> Response:
             request.app.state.chat_timeout,
             trace_id,
             parent_span_id,
-            request.app.state.trace_retention_days,
             request.app.state.trace_sample_rate,
             request.app.state.trace_sessions,
         )

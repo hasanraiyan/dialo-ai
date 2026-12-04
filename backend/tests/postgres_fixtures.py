@@ -4,10 +4,23 @@ import sys
 from pathlib import Path
 
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.control.models import RuntimeConfig
+from app.control.policy import Settings as RuntimeSettings
 from app.core.config import Settings, parse_database_url
 
 _BACKEND = Path(__file__).resolve().parents[1]
+
+
+async def seed_billing_policy(
+    db: AsyncSession, *, starter: int | None = None, **settings: object
+) -> None:
+    row = await db.get(RuntimeConfig, 1, with_for_update=True)
+    assert row is not None
+    if starter is not None:
+        row.starter_microcredits = starter
+    row.settings = RuntimeSettings.model_validate(row.settings | settings).model_dump(mode="json")
 
 
 def isolated_url(value: str) -> SecretStr:

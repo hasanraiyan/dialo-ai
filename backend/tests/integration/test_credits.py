@@ -24,6 +24,8 @@ from app.catalogue.schemas import (
 )
 from app.catalogue.secrets import MemorySecrets
 from app.catalogue.service import Catalogue, CatalogueAdmin
+from app.control.models import RuntimeConfig
+from app.control.policy import PolicyUnavailable
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
 from app.credits import service as credit_service
@@ -34,7 +36,7 @@ from app.credits.wallet import CreditAccountHooks, CreditError, adjust, clock, c
 from app.db.session import Database
 from tests.integration.test_catalogue import MockAdapter
 from tests.live_fixtures import seed_provider
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 INPUT = UsageUnit.INPUT_TOKEN
@@ -61,15 +63,15 @@ async def ledger(
 ) -> AsyncIterator[tuple[Credits, Credits, Principal, UUID, UUID]]:
     alembic(integration_settings, "downgrade", "base")
     alembic(integration_settings, "upgrade", "head")
-    database = Database(integration_settings)
-    replica = Database(integration_settings)
+    # Exercise wallet and policy contention without the timeout test's subsecond deadline.
+    financial_settings = integration_settings.model_copy(
+        update={"db_connect_timeout": 5, "db_command_timeout": 5, "db_lock_timeout": 4}
+    )
+    database = Database(financial_settings)
+    replica = Database(financial_settings)
     http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
     catalogue = Catalogue(http, MemorySecrets(), {"mock": LiveMock})
-    config = CreditSettings(
-        starter_microcredits=10_000_000,
-        provider_caps_usd={"beta": Decimal("0.10")},
-        global_cap_usd=Decimal("1"),
-    )
+    config = CreditSettings()
     admin = CatalogueAdmin(catalogue)
     first = Credits(database.sessions, catalogue, config)
     second = Credits(replica.sessions, catalogue, config)
@@ -86,13 +88,16 @@ async def ledger(
     actor = Principal(people[0], DeviceSession())
     try:
         async with database.sessions.begin() as db:
+            await seed_billing_policy(
+                db, starter=10_000_000, provider_caps_usd={"beta": "0.10"}, global_cap_usd="1"
+            )
             now = await clock(db)
             for user in people:
                 user.created_at = now
                 db.add(user)
             await db.flush()
             for user in people[1:]:
-                await CreditAccountHooks(config).initialize(db, user.id)
+                await CreditAccountHooks().initialize(db, user.id)
             await seed_provider(
                 db,
                 catalogue,
@@ -251,13 +256,12 @@ async def test_shared_limits_leases_caps_and_overrun(
         return instant
 
     monkeypatch.setattr(credit_service, "clock", fixed_clock)
-    for service in (first, second):
-        service.config = service.config.model_copy(
-            update={
-                "global_cap_usd": Decimal("0.005"),
-                "provider_caps_usd": {"beta": Decimal("0.004")},
-                "user_requests_per_minute": 2,
-            }
+    async with first.sessions.begin() as db:
+        await seed_billing_policy(
+            db,
+            global_cap_usd="0.005",
+            provider_caps_usd={"beta": "0.004"},
+            user_requests_per_minute=2,
         )
 
     live = await hold(first, user, {AUDIO: 1}, Capability.LIVE)
@@ -274,7 +278,8 @@ async def test_shared_limits_leases_caps_and_overrun(
         await hold(first, user, {INPUT: 1})
 
     assert await first.settle(user, live.id, {AUDIO: 6}) == 2_000_000
-    second.config = second.config.model_copy(update={"provider_caps_usd": {"beta": Decimal(1)}})
+    async with second.sessions.begin() as db:
+        await seed_billing_policy(db, provider_caps_usd={"beta": "1"})
     with pytest.raises(CreditError, match="spending_cap"):
         await hold(second, other, {INPUT: 1})
     async with first.sessions.begin() as db:
@@ -300,7 +305,16 @@ async def test_audited_starter_policy_applies_only_to_new_wallets(
 ) -> None:
     first, second, actor, user, _ = ledger
     contact = new_uuid7()
+
+    async def initialize(service: Credits) -> None:
+        async with service.sessions.begin() as db:
+            await CreditAccountHooks().initialize(db, contact)
+
     async with first.sessions.begin() as db:
+        row = await db.get(RuntimeConfig, 1, with_for_update=True)
+        assert row is not None
+        row.starter_microcredits = 1_000_000
+        row.starter_expiry_days = 3
         await configure_starter(db, actor, 1_000_000, 3, "Adjusted beta starter")
         db.add(
             User(
@@ -312,12 +326,10 @@ async def test_audited_starter_policy_applies_only_to_new_wallets(
                 created_at=await clock(db),
             )
         )
-
-    async def initialize(service: Credits) -> None:
-        async with service.sessions.begin() as db:
-            await CreditAccountHooks(service.config).initialize(db, contact)
-
-    await asyncio.gather(initialize(first), initialize(second))
+        attempts = [asyncio.create_task(initialize(service)) for service in (first, second)]
+        done, _ = await asyncio.wait(attempts, timeout=0.05)
+        assert not done
+    await asyncio.gather(*attempts)
     async with first.sessions() as db:
         original = await db.get(Wallet, user)
         new = await db.get(Wallet, contact)
@@ -325,3 +337,55 @@ async def test_audited_starter_policy_applies_only_to_new_wallets(
         assert original and original.available == 10_000_000
         assert new and new.available == 1_000_000
         assert len(grants) == 1 and grants[0].expires_at is not None
+        entry = await db.get(CreditTransaction, grants[0].id)
+        assert entry is not None and grants[0].expires_at - entry.created_at == timedelta(days=3)
+
+
+async def test_cross_instance_budget_edits_and_reconciliation(
+    ledger: tuple[Credits, Credits, Principal, UUID, UUID],
+) -> None:
+    first, second, _, user, other = ledger
+    async with first.sessions.begin() as db:
+        await seed_billing_policy(db, global_cap_usd="0.006", provider_caps_usd={"beta": "0.006"})
+    contenders = await asyncio.gather(
+        hold(first, user, {INPUT: 4}), hold(second, other, {INPUT: 4}), return_exceptions=True
+    )
+    authorized = [item for item in contenders if isinstance(item, Reservation)]
+    assert len(authorized) == 1
+    denied = [item for item in contenders if isinstance(item, CreditError)]
+    assert len(denied) == 1 and str(denied[0]) == "spending_cap"
+    started = authorized[0]
+    await first.start(started.user_id, started.id)
+
+    # A reservation queued behind the editor sees the committed reduction.
+    async with first.sessions.begin() as db:
+        await seed_billing_policy(db, global_cap_usd="0.001")
+        queued = asyncio.create_task(hold(second, other, {INPUT: 1}))
+        done, _ = await asyncio.wait({queued}, timeout=0.05)
+        assert not done
+    with pytest.raises(CreditError, match="spending_cap"):
+        await queued
+    async with second.sessions.begin() as db:
+        row = await db.get(RuntimeConfig, 1, with_for_update=True)
+        assert row is not None
+        saved = row.settings
+        row.settings = {}
+    with pytest.raises(PolicyUnavailable):
+        await hold(second, user, {INPUT: 1})
+    assert await second.settle(started.user_id, started.id, {INPUT: 3}) == 3_000_000
+    async with first.sessions.begin() as db:
+        row = await db.get(RuntimeConfig, 1, with_for_update=True)
+        assert row is not None
+        row.settings = saved
+        budget = await db.get(Budget, "global")
+        assert budget and budget.reserved == 0 and budget.spent == Decimal("0.003")
+    with pytest.raises(CreditError, match="spending_cap"):
+        await hold(second, other, {INPUT: 1})
+    async with second.sessions.begin() as db:
+        await seed_billing_policy(db, global_cap_usd="0.004", provider_caps_usd={})
+    with pytest.raises(CreditError, match="spending_cap"):
+        await hold(first, other, {INPUT: 1})
+    async with first.sessions.begin() as db:
+        await seed_billing_policy(db, provider_caps_usd={"beta": "0.004"})
+    freed = await hold(second, other, {INPUT: 1})
+    await second.cancel_before_start(other, freed.id)

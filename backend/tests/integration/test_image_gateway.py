@@ -32,7 +32,6 @@ from app.catalogue.service import CatalogueAdmin
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
 from app.core.logging import JsonFormatter
-from app.credits.config import CreditSettings
 from app.credits.models import CreditTransaction, Reservation
 from app.credits.service import Credits
 from app.images.adapter import BILLING_UNITS
@@ -40,7 +39,7 @@ from app.images.protocol import DIMENSIONS
 from app.main import create_app
 from app.observability.models import TraceContent, TraceSpan
 from tests.live_fixtures import seed_device, seed_provider
-from tests.postgres_fixtures import alembic
+from tests.postgres_fixtures import alembic, seed_billing_policy
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 GEN = "/v1/images/generations"
@@ -198,22 +197,17 @@ def schema(integration_settings: Settings) -> Settings:
 @pytest_asyncio.fixture
 async def gateway(schema: Settings, auth_settings: AuthSettings) -> AsyncIterator[Gateway]:
     upstream = Upstream()
-    settings = schema.model_copy(
-        update={
-            "auth": auth_settings,
-            "credits": CreditSettings(
-                starter_microcredits=100_000,
-                global_cap_usd=Decimal(5),
-                provider_caps_usd={"openai": Decimal(5)},
-            ),
-        }
-    )
+    settings = schema.model_copy(update={"auth": auth_settings})
     app = create_app(settings, provider_transport=httpx.MockTransport(upstream.request))
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as http,
     ):
         credits = app.state.credits
+        async with credits.sessions.begin() as db:
+            await seed_billing_policy(
+                db, starter=100_000, global_cap_usd="5", provider_caps_usd={"openai": "5"}
+            )
         await seed_images(credits)
         yield Gateway(app, http, upstream, credits, auth_settings)
 
@@ -332,6 +326,10 @@ async def test_denied_or_malformed_images_do_not_reach_provider(gateway: Gateway
         GEN, headers=headers | {"Content-Type": "application/json"}, content=b"x" * 40_000
     )
     assert result.status_code == 413
+    async with gateway.credits.sessions.begin() as db:
+        await seed_billing_policy(db, provider_caps_usd={})
+    denied = await gateway.client.post(GEN, headers=headers, json=params)
+    assert denied.status_code == 429 and denied.json()["error"]["code"] == "spending_cap"
     assert not gateway.upstream.requests
 
 

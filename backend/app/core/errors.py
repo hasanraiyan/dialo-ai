@@ -47,3 +47,9 @@ async def handle_http_error(_request: Request, error: Exception) -> JSONResponse
 
 async def handle_validation_error(_request: Request, _exc: Exception) -> JSONResponse:
     return error_response(422, "validation_error", "The request is invalid.")
+
+
+async def handle_policy_unavailable(_request: Request, _exc: Exception) -> JSONResponse:
+    return error_response(
+        503, "billing_policy_unavailable", "Dialo's runtime policy is unavailable."
+    )

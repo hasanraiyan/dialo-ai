@@ -101,7 +101,7 @@ async def live(websocket: WebSocket) -> None:
         except TimeoutError:
             raise LiveError("setup_timeout") from None
         public_model = setup.public_model
-        target = await target_for(credits, setup, websocket.app.state.live_timeout)
+        target = await target_for(credits, setup)
         provider_id = target.route.provider_id
         await credits.reserve(
             user_id=principal.user.id,
@@ -157,7 +157,6 @@ async def live(websocket: WebSocket) -> None:
                 if session is not None
                 else None,
                 None if succeeded or closure.code == "provider_disconnected" else closure.code,
-                websocket.app.state.trace_retention_days,
                 correlation_id=inference_id,
                 sample_rate=websocket.app.state.trace_sample_rate,
             )
