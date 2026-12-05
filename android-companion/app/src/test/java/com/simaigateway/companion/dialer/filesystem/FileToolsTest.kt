@@ -376,4 +376,24 @@ class FileToolsTest {
         assertNotNull(invalid)
         assertEquals("is_regex", invalid?.parameter)
     }
+
+    @Test
+    fun `unknown argument validation names offending key, lists expected args, and error attaches schema`() {
+        val writeDef = FileTools.defs.first { it.name == "write_file" }
+        val issue = ToolInputValidation.validate(
+            writeDef,
+            JSONObject().put("path", "/user/profile.md").put("name", "Raiyan Hasan"),
+        )
+        assertNotNull(issue)
+        assertEquals("name", issue?.parameter)
+        assertTrue(issue!!.message.contains("'name'"))
+        assertTrue(issue.message.contains("path (required)"))
+        assertTrue(issue.message.contains("content (required)"))
+
+        val schema = JSONObject().put("id", "filesystem.write_file")
+        val err = ToolInputValidation.error(issue, previousFailures = 0, schema = schema)
+        assertEquals("name", err.optString("parameter"))
+        assertEquals("filesystem.write_file", err.optJSONObject("schema")?.optString("id"))
+        assertTrue(err.optBoolean("can_correct"))
+    }
 }
