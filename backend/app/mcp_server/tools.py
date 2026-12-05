@@ -203,10 +203,13 @@ async def tool_make_call(
     await db.commit()
 
     if initial_status in {"accepted", "awaiting_approval"} and hub.is_connected(dev.id):
+        cmd_type = (
+            "approval_required" if initial_status == "awaiting_approval" else "execute_call"
+        )
         await hub.send_command(
             dev.id,
             {
-                "type": "approval_required" if initial_status == "awaiting_approval" else "execute_call",
+                "type": cmd_type,
                 "call": {
                     "call_id": str(job.call_id),
                     "phone_number": job.phone_number,
