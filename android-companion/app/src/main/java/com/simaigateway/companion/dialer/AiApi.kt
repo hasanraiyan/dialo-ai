@@ -74,8 +74,9 @@ object AiApi {
                 val imageEdit = generates && "image" in lower
                 val chat = generates && !imageGen
                 val stt = generates && !imageGen
-                if (name.isNotBlank() && (voice || chat || imageGen || imageEdit || stt)) {
-                    out.add(AiModel(name, voice, chat, imageGen, imageEdit, stt))
+                val embedding = "embedContent" in set || "embedding" in lower
+                if (name.isNotBlank() && (voice || chat || imageGen || imageEdit || stt || embedding)) {
+                    out.add(AiModel(name, voice, chat, imageGen, imageEdit, stt, embedding))
                 }
             }
         } else {
@@ -91,6 +92,8 @@ object AiApi {
                         id in sieOutputLimits -> out.add(AiModel(id, voice = false, chat = true))
                         id in sieSttModels || "parakeet" in lower || "whisper" in lower || "transcribe" in lower ->
                             out.add(AiModel(id, voice = false, chat = false, stt = true))
+                        "embed" in lower || "bge" in lower || "minilm" in lower || "e5" in lower || "gte-" in lower ->
+                            out.add(AiModel(id, voice = false, chat = false, embedding = true))
                     }
                     continue
                 }
@@ -101,12 +104,18 @@ object AiApi {
                         id, "live" in capabilities, "chat" in capabilities,
                         "image" in capabilities, "image_edit" in capabilities,
                         "stt" in capabilities || "transcription" in capabilities,
+                        "embedding" in capabilities || "embeddings" in capabilities,
                     ))
                     continue
                 }
                 val lower = id.lowercase()
                 val voice = "realtime" in lower || (kind == ProviderKind.COMPATIBLE && "live" in lower)
                 val stt = !voice && ("whisper" in lower || "transcribe" in lower || "parakeet" in lower)
+                val embedding = !voice && !stt && ("embedding" in lower || "embed" in lower || "bge" in lower)
+                if (embedding) {
+                    out.add(AiModel(id, voice = false, chat = false, embedding = true))
+                    continue
+                }
                 if (!voice && !stt && noise.any { it in lower }) continue
                 val imageModel = !voice && !stt && ("gpt-image" in lower || "dall-e" in lower || "image" in lower)
                 val imageGen = imageModel

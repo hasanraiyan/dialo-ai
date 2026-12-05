@@ -34,6 +34,7 @@ enum class ModelRole(val label: String) {
     IMAGE_GENERATION("Image generation"),
     IMAGE_EDITING("Image editing"),
     SPEECH_TO_TEXT("Speech-to-text"),
+    EMBEDDING("Embedding model"),
 }
 
 data class AiProvider(val id: String, val name: String, val kind: ProviderKind, val baseUrl: String)
@@ -46,6 +47,7 @@ data class AiModel(
     val imageGen: Boolean = false,
     val imageEdit: Boolean = false,
     val stt: Boolean = false,
+    val embedding: Boolean = false,
 )
 
 data class AiSelection(val providerId: String, val model: String)
@@ -118,6 +120,7 @@ object AiStore {
     var imageGeneration by mutableStateOf<AiSelection?>(null); private set
     var imageEditing by mutableStateOf<AiSelection?>(null); private set
     var speechToText by mutableStateOf<AiSelection?>(null); private set
+    var embedding by mutableStateOf<AiSelection?>(null); private set
     private val modelCache = mutableStateMapOf<String, List<AiModel>>()
 
     @Volatile private var loaded = false
@@ -142,6 +145,7 @@ object AiStore {
             imageGeneration = parseSel(p.getString("image_generation", null))
             imageEditing = parseSel(p.getString("image_editing", null))
             speechToText = parseSel(p.getString("speech_to_text", null))
+            embedding = parseSel(p.getString("embedding", null))
             providers.forEach { prov ->
                 p.getString("models_${prov.id}", null)?.let { modelCache[prov.id] = parseModels(it) }
             }
@@ -173,6 +177,7 @@ object AiStore {
         if (imageGeneration?.providerId == id) select(ctx, ModelRole.IMAGE_GENERATION, null)
         if (imageEditing?.providerId == id) select(ctx, ModelRole.IMAGE_EDITING, null)
         if (speechToText?.providerId == id) select(ctx, ModelRole.SPEECH_TO_TEXT, null)
+        if (embedding?.providerId == id) select(ctx, ModelRole.EMBEDDING, null)
         persistProviders(ctx)
     }
 
@@ -188,6 +193,7 @@ object AiStore {
                     .put("ig", it.imageGen)
                     .put("ie", it.imageEdit)
                     .put("stt", it.stt)
+                    .put("emb", it.embedding)
             )
         }
         prefs(ctx).edit().putString("models_$id", arr.toString()).apply()
@@ -202,6 +208,7 @@ object AiStore {
             ModelRole.IMAGE_GENERATION -> imageGeneration = sel
             ModelRole.IMAGE_EDITING -> imageEditing = sel
             ModelRole.SPEECH_TO_TEXT -> speechToText = sel
+            ModelRole.EMBEDDING -> embedding = sel
         }
         prefs(ctx).edit().apply { if (v == null) remove(role.name.lowercase()) else putString(role.name.lowercase(), v) }.apply()
     }
@@ -212,6 +219,7 @@ object AiStore {
         ModelRole.IMAGE_GENERATION -> imageGeneration
         ModelRole.IMAGE_EDITING -> imageEditing
         ModelRole.SPEECH_TO_TEXT -> speechToText
+        ModelRole.EMBEDDING -> embedding
     }
 
     private fun persistProviders(ctx: Context) {
@@ -238,6 +246,7 @@ object AiStore {
                     imageGen = o.optBoolean("ig"),
                     imageEdit = o.optBoolean("ie"),
                     stt = o.optBoolean("stt"),
+                    embedding = o.optBoolean("emb"),
                 )
             }
         }

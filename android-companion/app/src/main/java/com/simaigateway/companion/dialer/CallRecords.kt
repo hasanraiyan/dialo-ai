@@ -31,13 +31,19 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.simaigateway.companion.dialer.search.CallSearchHit
+import com.simaigateway.companion.dialer.search.CallSearchIndex
+import com.simaigateway.companion.dialer.search.CloudEmbeddingClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,13 +114,27 @@ object CallRecords {
         }
     }
 
-    @Synchronized fun add(ctx: Context, r: CallRecord) { init(ctx); list = (listOf(r) + list).take(200); persist(ctx) }
-
-    @Synchronized fun setSummary(ctx: Context, id: String, summary: String) {
-        init(ctx); list = list.map { if (it.id == id) it.copy(summary = summary) else it }; persist(ctx)
+    @Synchronized fun add(ctx: Context, r: CallRecord) {
+        init(ctx); list = (listOf(r) + list).take(200); persist(ctx)
+        CallSearchIndex.indexRecordAsync(ctx, r)
     }
 
-    @Synchronized fun delete(ctx: Context, id: String) { init(ctx); list = list.filterNot { it.id == id }; persist(ctx) }
+    @Synchronized fun setSummary(ctx: Context, id: String, summary: String) {
+        init(ctx)
+        var updated: CallRecord? = null
+        list = list.map {
+            if (it.id == id) {
+                it.copy(summary = summary).also { u -> updated = u }
+            } else it
+        }
+        persist(ctx)
+        updated?.let { CallSearchIndex.indexRecordAsync(ctx, it) }
+    }
+
+    @Synchronized fun delete(ctx: Context, id: String) {
+        init(ctx); list = list.filterNot { it.id == id }; persist(ctx)
+        CallSearchIndex.deleteRecordAsync(ctx, id)
+    }
 
     private fun persist(ctx: Context) {
         try { file(ctx).writeText(SecretStore.seal(toJson(list).toString())) } catch (_: Throwable) { }
@@ -151,13 +171,26 @@ fun AiCallHistoryScreen(onBack: () -> Unit) {
     val c = LocalDialerColors.current
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(ctx) {
-        withContext(Dispatchers.IO) { CallRecords.init(ctx) }
+        withContext(Dispatchers.IO) {
+            CallRecords.init(ctx)
+            CallSearchIndex.shared(ctx).ensureLoaded()
+            CallSearchIndex.backfillAsync(ctx, CallRecords.list)
+        }
         loaded = true
     }
 
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchHits by remember { mutableStateOf<List<CallSearchHit>>(emptyList()) }
     val listState = rememberLazyListState()
     val records = CallRecords.list
+    LaunchedEffect(searchQuery, records) {
+        val q = searchQuery.trim()
+        searchHits = if (q.isEmpty()) emptyList()
+        else withContext(Dispatchers.IO) {
+            CallSearchIndex.shared(ctx).search(q, records, CloudEmbeddingClient.currentProvider(ctx))
+        }
+    }
     val open = records.firstOrNull { it.id == openId }
     BackHandler(enabled = open != null) { openId = null }
     if (open != null) {
@@ -178,9 +211,46 @@ fun AiCallHistoryScreen(onBack: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = c.bg) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             PageHeader("AI call history", onBack)
+            if (records.isNotEmpty()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search call notes & transcripts…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
             if (loaded && records.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text("No AI calls yet", fontSize = 16.sp, color = c.subtext)
+                }
+            } else if (searchQuery.isNotBlank()) {
+                if (searchHits.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text("No matching calls found", fontSize = 15.sp, color = c.subtext)
+                    }
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                        itemsIndexed(searchHits, key = { _, hit -> "hit-${hit.callId}" }) { index, hit ->
+                            CardRow(index, searchHits.size, Modifier.clickable(role = Role.Button) { openId = hit.callId }) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(hit.who, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.text)
+                                        Text("${hit.kind.label} · ${timeFormat.format(Date(hit.timestampMs))}", fontSize = 12.sp, color = c.subtext)
+                                    }
+                                    Text(hit.excerpt, fontSize = 13.sp, color = c.subtext, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {

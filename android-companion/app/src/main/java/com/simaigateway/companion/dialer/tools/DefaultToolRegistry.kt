@@ -473,6 +473,56 @@ object DefaultToolRegistry {
             )
         )
 
+        // search_call_history
+        registry.registerTool(
+            RegisteredTool(
+                definition = ToolDefinition(
+                    qualifiedId = "$gid.search_call_history",
+                    nativeName = "search_call_history",
+                    groupId = gid,
+                    description = "Search saved AI call notes, summaries, and transcripts by meaning or keyword locally on the device.",
+                    args = listOf(
+                        ArgSchema("query", "string", "Natural language question or keyword to search for.", required = true, maxLength = 256),
+                        ArgSchema("limit", "integer", "Maximum matches to return (1-20).", minimum = 1, maximum = 20),
+                    ),
+                    aliases = listOf("search_call_history", "search_ai_calls", "find_in_calls"),
+                    keywords = listOf("search calls", "find call", "who promised", "call history search"),
+                    supportedRuntimes = ToolRuntime.BOTH,
+                    policy = ToolExecutionPolicy(riskLevel = RiskLevel.READ_ONLY, requiresUnlockedDevice = true),
+                ),
+                handler = { args ->
+                    if (context == null) {
+                        JSONObject().put("error", "Context required for search_call_history")
+                    } else {
+                        com.simaigateway.companion.dialer.CallRecords.init(context)
+                        val query = args.optString("query")
+                        val limit = args.optInt("limit", 10).coerceIn(1, 20)
+                        val hits = com.simaigateway.companion.dialer.search.CallSearchIndex.shared(context)
+                            .search(
+                                query = query,
+                                records = com.simaigateway.companion.dialer.CallRecords.list,
+                                embedder = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(context),
+                                limit = limit,
+                            )
+                        val arr = org.json.JSONArray()
+                        hits.forEach { hit ->
+                            arr.put(
+                                JSONObject()
+                                    .put("call_id", hit.callId)
+                                    .put("who", hit.who)
+                                    .put("timestamp_ms", hit.timestampMs)
+                                    .put("kind", hit.kind.label)
+                                    .put("excerpt", hit.excerpt)
+                                    .put("score", hit.score.toDouble())
+                                    .put("semantic", hit.semantic)
+                            )
+                        }
+                        JSONObject().put("matches", arr)
+                    }
+                },
+            )
+        )
+
         // prepare_ai_call
         registry.registerTool(
             RegisteredTool(

@@ -460,7 +460,9 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val c = LocalDialerColors.current
     val scope = rememberCoroutineScope()
-    val providers = AiStore.providers.filter { role == ModelRole.CHAT || role == ModelRole.SPEECH_TO_TEXT || it.kind != ProviderKind.SIE }
+    val providers = AiStore.providers.filter {
+        role == ModelRole.CHAT || role == ModelRole.SPEECH_TO_TEXT || role == ModelRole.EMBEDDING || it.kind != ProviderKind.SIE
+    }
     val current = AiStore.selection(role)
 
     var providerId by remember { mutableStateOf(current?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.firstOrNull()?.id) }
@@ -495,6 +497,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                 ModelRole.IMAGE_GENERATION -> it.imageGen
                 ModelRole.IMAGE_EDITING -> it.imageEdit
                 ModelRole.SPEECH_TO_TEXT -> it.stt
+                ModelRole.EMBEDDING -> it.embedding
             }
         }
         if (!hasForRole && AiStore.hasKey(ctx, p.id)) {
@@ -511,6 +514,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                 ModelRole.IMAGE_GENERATION -> it.imageGen
                 ModelRole.IMAGE_EDITING -> it.imageEdit
                 ModelRole.SPEECH_TO_TEXT -> it.stt
+                ModelRole.EMBEDDING -> it.embedding
             }
         }
         .filter { trimmedQuery.isEmpty() || it.id.contains(trimmedQuery, ignoreCase = true) }
@@ -519,7 +523,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = c.bg) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             PageHeader("Model for ${role.label.lowercase()}", onDone) {
-                if (current != null && (role == ModelRole.IMAGE_GENERATION || role == ModelRole.IMAGE_EDITING || role == ModelRole.SPEECH_TO_TEXT)) {
+                if (current != null && (role == ModelRole.IMAGE_GENERATION || role == ModelRole.IMAGE_EDITING || role == ModelRole.SPEECH_TO_TEXT || role == ModelRole.EMBEDDING)) {
                     androidx.compose.material3.TextButton(onClick = { AiStore.select(ctx, role, null) }) {
                         Text("Disable", color = c.subtext)
                     }
