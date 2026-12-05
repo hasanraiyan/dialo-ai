@@ -5,7 +5,6 @@ import android.telecom.Call
 import com.simaigateway.companion.dialer.AiAutomation
 import com.simaigateway.companion.dialer.AiCallSession
 import com.simaigateway.companion.dialer.AiCallSessionListener
-import com.simaigateway.companion.dialer.AiPower
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -15,11 +14,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+interface RemoteCallListener : AiCallSessionListener {
+    fun onNativeConnected(callId: String)
+}
+
 interface RemoteTelephonyAdapter {
     fun validateDestination(phoneNumber: String): String?
-    fun notReadyReason(): String?
+    fun notReadyReason(mode: RemoteCallMode): String?
     fun isPhoneBusy(): Boolean
-    fun placeRemoteCall(request: RemoteCallRequest, listener: AiCallSessionListener): String?
+    fun placeRemoteCall(request: RemoteCallRequest, listener: RemoteCallListener): String?
     fun disconnectCall(callId: String): Boolean
 }
 
@@ -33,11 +36,18 @@ class AndroidRemoteTelephonyAdapter(private val ctx: Context) : RemoteTelephonyA
         return RemoteCallPolicy.validateDestination(phoneNumber, isEmergency, isNeverAi)
     }
 
-    override fun notReadyReason(): String? = AiCallSession.notReady(app)
+    override fun notReadyReason(mode: RemoteCallMode): String? = when (mode) {
+        RemoteCallMode.MANAGED_AI -> AiCallSession.notReady(app)
+        RemoteCallMode.NATIVE -> NativeRemoteCall.notReady(app)
+        RemoteCallMode.UNSUPPORTED -> "Unsupported remote call mode."
+    }
 
     override fun isPhoneBusy(): Boolean = CallManager.isBusy()
 
-    override fun placeRemoteCall(request: RemoteCallRequest, listener: AiCallSessionListener): String? {
+    override fun placeRemoteCall(request: RemoteCallRequest, listener: RemoteCallListener): String? {
+        if (request.mode == RemoteCallMode.NATIVE) {
+            return NativeRemoteCall.place(app, request, listener)
+        }
         val sim = DialerData.findSimById(app, request.simId)
         return AiCallSession.callWithAi(
             ctx = app,
@@ -53,6 +63,7 @@ class AndroidRemoteTelephonyAdapter(private val ctx: Context) : RemoteTelephonyA
     }
 
     override fun disconnectCall(callId: String): Boolean {
+        if (NativeRemoteCall.cancel(callId)) return true
         val activeCall = CallManager.findCallById(callId) ?: return false
         if (AiCallSession.active && AiCallSession.activeCallId == callId) {
             AiCallSession.onCallEnded(activeCall)
@@ -79,7 +90,19 @@ class RemoteCallDispatcher(
     private val _resultEvents = MutableSharedFlow<RemoteCallSnapshot>(extraBufferCapacity = 16)
     val resultEvents: SharedFlow<RemoteCallSnapshot> = _resultEvents.asSharedFlow()
 
-    private val sessionListener = object : AiCallSessionListener {
+    private val sessionListener = object : RemoteCallListener {
+        override fun onNativeConnected(callId: String) {
+            update(callId) {
+                if (it.status.isTerminal) it
+                else it.copy(
+                    status = RemoteCallStatus.IN_PROGRESS,
+                    phoneState = PhoneState.ACTIVE,
+                    agentState = AgentState.IDLE,
+                    connectedAtMs = it.connectedAtMs ?: System.currentTimeMillis(),
+                )
+            }
+        }
+
         override fun onConnecting(callId: String) {
             update(callId) {
                 it.copy(
@@ -143,7 +166,8 @@ class RemoteCallDispatcher(
 
         override fun onTimedOut(callId: String) {
             update(callId) {
-                it.copy(
+                if (it.status.isTerminal) it
+                else it.copy(
                     status = RemoteCallStatus.TIMED_OUT,
                     phoneState = PhoneState.DISCONNECTED,
                     agentState = AgentState.STOPPED,
@@ -208,7 +232,7 @@ class RemoteCallDispatcher(
             return saveTerminal(request, RemoteCallStatus.DECLINED, "destination_blocked", reason, nowMs)
         }
 
-        adapter.notReadyReason()?.let { reason ->
+        adapter.notReadyReason(request.mode)?.let { reason ->
             return saveTerminal(request, RemoteCallStatus.FAILED, "device_not_ready", reason, nowMs)
         }
 
@@ -258,7 +282,7 @@ class RemoteCallDispatcher(
         if (status == RemoteCallStatus.DIALING || status == RemoteCallStatus.RINGING || status == RemoteCallStatus.IN_PROGRESS) {
             adapter.disconnectCall(callId)
         }
-        CallExecutionLock.release(callId)
+        if (stored.request.mode != RemoteCallMode.NATIVE) CallExecutionLock.release(callId)
         val updated = stored.snapshot.copy(
             status = RemoteCallStatus.CANCELLED,
             phoneState = PhoneState.DISCONNECTED,
@@ -299,6 +323,9 @@ class RemoteCallDispatcher(
         store.reconcileOnRestart(nowMs)
 
     private fun dispatchOrQueue(request: RemoteCallRequest, nowMs: Long): RemoteCallSnapshot {
+        adapter.notReadyReason(request.mode)?.let { reason ->
+            return saveTerminal(request, RemoteCallStatus.FAILED, "device_not_ready", reason, nowMs)
+        }
         if (adapter.isPhoneBusy() || CallExecutionLock.isLockedBy(request.callId).not() && CallExecutionLock.isLocked()) {
             return if (request.ifBusy == BusyPolicy.QUEUE) {
                 val snap = RemoteCallSnapshot(
@@ -359,6 +386,7 @@ class RemoteCallDispatcher(
         return snap
     }
 
+    @Synchronized
     private fun update(callId: String, transform: (RemoteCallSnapshot) -> RemoteCallSnapshot) {
         val updated = store.updateSnapshot(callId) { current ->
             transform(current).copy(updatedAtMs = System.currentTimeMillis())

@@ -1,0 +1,182 @@
+package com.simaigateway.companion.dialer.remote
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.telecom.Call
+import android.telecom.DisconnectCause
+import com.simaigateway.companion.dialer.CallManager
+import com.simaigateway.companion.dialer.DialerData
+import java.util.UUID
+
+/** Binds native remote requests to Telecom calls using outgoing call extras. */
+internal object NativeRemoteCall {
+    private const val CALL_ID = "com.simaigateway.companion.NATIVE_CALL_ID"
+    private const val PROCESS_ID = "com.simaigateway.companion.NATIVE_CALL_PROCESS"
+    private val dialableNumber = Regex("[+]?[0-9]{4,15}")
+    private val processId = UUID.randomUUID().toString()
+    private val main = Handler(Looper.getMainLooper())
+    private var session: Session? = null
+
+    fun notReady(context: Context): String? = when {
+        !DeviceConnection.isRemoteCallingEnabled(context) -> "Remote calling is disabled."
+        !DeviceConnection.isDefaultDialer(context) -> "Dialo must be the default dialer."
+        context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED ->
+            "Dialo needs permission to place calls."
+        else -> null
+    }
+
+    fun place(
+        context: Context,
+        request: RemoteCallRequest,
+        listener: RemoteCallListener,
+    ): String? {
+        if (!dialableNumber.matches(request.phoneNumber)) return "Invalid phone number."
+        if (!CallExecutionLock.tryAcquire(request.callId, CallExecutionLock.OwnerType.REMOTE_NATIVE)) {
+            return "Another call is already in progress."
+        }
+
+        main.post {
+            val next = Session(request, listener)
+            session = next
+            val sim = DialerData.findSimById(context, request.simId)
+            val error = notReady(context) ?: when {
+                request.simId.isNotBlank() && sim == null -> "The requested SIM is unavailable."
+                request.isExpired() -> "The call request has expired."
+                CallManager.isBusy() -> "Phone is currently busy."
+                else -> null
+            }
+            if (error != null) {
+                next.finish { listener.onFailed(request.callId, error) }
+            } else {
+                val extras = Bundle().apply {
+                    putString(CALL_ID, request.callId)
+                    putString(PROCESS_ID, processId)
+                }
+                if (DialerData.placeCallDirect(context, request.phoneNumber, sim, extras)) {
+                    main.postDelayed(next.creationTimeout, RemoteCallPolicy.TELECOM_CALL_CREATION_TIMEOUT_MS)
+                } else {
+                    next.finish { listener.onFailed(request.callId, "Android did not accept the call request.") }
+                }
+            }
+        }
+        return null
+    }
+
+    fun cancel(callId: String): Boolean {
+        val owner = CallExecutionLock.currentOwner()
+        if (owner?.callId != callId || owner.ownerType != CallExecutionLock.OwnerType.REMOTE_NATIVE) {
+            return false
+        }
+        main.post {
+            session?.takeIf { it.request.callId == callId }?.let {
+                it.cancelled = true
+                it.call?.disconnect()
+            }
+        }
+        return true
+    }
+
+    fun onCallAdded(call: Call): Boolean {
+        val extras = call.details.intentExtras ?: return false
+        val callId = extras.getString(CALL_ID) ?: return false
+        val origin = extras.getString(PROCESS_ID) ?: return false
+        if (origin != processId) return true
+        val current = session
+        if (current?.request?.callId != callId) {
+            // Telecom reported this call after its creation window closed.
+            call.disconnect()
+            return true
+        }
+
+        if (current.call != null) {
+            if (current.call !== call) call.disconnect()
+            return true
+        }
+        CallManager.bindCallId(call, callId)
+        current.attach(call)
+        return true
+    }
+
+    fun onCallRemoved(call: Call) {
+        session?.takeIf { it.call === call }?.let { it.reportDisconnect(call) }
+    }
+
+    private class Session(val request: RemoteCallRequest, val listener: RemoteCallListener) {
+        var call: Call? = null
+            private set
+        var cancelled = false
+        private var connected = false
+        private var timedOut = false
+
+        val creationTimeout = Runnable {
+            finish { listener.onFailed(request.callId, "Timed out waiting for Telecom to create the call.") }
+        }
+        private val answerTimeout = Runnable { timeOut() }
+        private val durationTimeout = Runnable { timeOut() }
+
+        private val callback = object : Call.Callback() {
+            override fun onStateChanged(call: Call, state: Int) {
+                reportState(call, state)
+            }
+        }
+
+        fun attach(call: Call) {
+            this.call = call
+            main.removeCallbacks(creationTimeout)
+            call.registerCallback(callback, main)
+            if (cancelled) {
+                call.disconnect()
+                return
+            }
+            main.postDelayed(answerTimeout, RemoteCallPolicy.RINGING_ANSWER_TIMEOUT_MS)
+            reportState(call, call.state)
+        }
+
+        private fun reportState(call: Call, state: Int) {
+            when (state) {
+                Call.STATE_ACTIVE -> if (!connected && !cancelled && !timedOut) {
+                    connected = true
+                    main.removeCallbacks(answerTimeout)
+                    main.postDelayed(durationTimeout, request.clampedDurationSeconds() * 1000L)
+                    listener.onNativeConnected(request.callId)
+                }
+                Call.STATE_DISCONNECTED -> reportDisconnect(call)
+            }
+        }
+
+        private fun timeOut() {
+            if (cancelled || timedOut) return
+            timedOut = true
+            call?.disconnect()
+            listener.onTimedOut(request.callId)
+        }
+
+        fun reportDisconnect(call: Call) {
+            finish {
+                when {
+                    timedOut || cancelled -> Unit
+                    connected -> listener.onEnded(
+                        request.callId,
+                        if (call.details.disconnectCause?.code == DisconnectCause.LOCAL) "local" else "remote",
+                    )
+                    else -> listener.onFailed(request.callId, "The call disconnected before it was answered.")
+                }
+            }
+        }
+
+        fun finish(report: () -> Unit) {
+            if (session !== this) return
+            session = null
+            main.removeCallbacks(creationTimeout)
+            main.removeCallbacks(answerTimeout)
+            main.removeCallbacks(durationTimeout)
+            call?.unregisterCallback(callback)
+            CallExecutionLock.release(request.callId)
+            if (!cancelled) report()
+        }
+    }
+}

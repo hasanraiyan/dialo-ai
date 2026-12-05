@@ -5,6 +5,7 @@ import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.TelecomManager
+import com.simaigateway.companion.dialer.remote.NativeRemoteCall
 import com.simaigateway.companion.lab.LabLog
 
 /** The system binds to this service for every call while Dialo is the default dialer. */
@@ -27,7 +28,11 @@ class DialerInCallService : InCallService() {
         DialerPrefs.init(applicationContext)
         CallManager.add(call)
         AiCallSession.clearStatus()
-        if (call.state == Call.STATE_RINGING) AiRouter.onIncoming(this, call) else AiCallSession.onOutgoingCall(this, call)
+        if (call.state == Call.STATE_RINGING) {
+            AiRouter.onIncoming(this, call)
+        } else if (!NativeRemoteCall.onCallAdded(call)) {
+            AiCallSession.onOutgoingCall(this, call)
+        }
         CallManager.audio.value = callAudioState
         if (call.state == Call.STATE_RINGING && !DialerPrefs.ringtoneEnabled) {
             silenceRinger()
@@ -47,6 +52,7 @@ class DialerInCallService : InCallService() {
 
     override fun onCallRemoved(call: Call) {
         LabLog.add("call removed")
+        NativeRemoteCall.onCallRemoved(call)
         CallManager.remove(call)
         if (AiRouter.pending?.call === call) AiRouter.cancel()
         AiCallSession.onCallEnded(call)

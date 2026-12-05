@@ -247,15 +247,28 @@ object DialerData {
         return placeCallInternal(ctx, number, sim)
     }
 
-    internal fun placeCallDirect(ctx: Context, number: String, sim: PhoneAccountHandle? = null): Boolean {
+    internal fun placeCallDirect(
+        ctx: Context,
+        number: String,
+        sim: PhoneAccountHandle? = null,
+        outgoingExtras: android.os.Bundle? = null,
+    ): Boolean {
         if (number.isBlank() || !ctx.has(Manifest.permission.CALL_PHONE)) return false
-        return placeCallInternal(ctx, number, sim)
+        return placeCallInternal(ctx, number, sim, outgoingExtras)
     }
 
-    private fun placeCallInternal(ctx: Context, number: String, sim: PhoneAccountHandle?): Boolean {
+    private fun placeCallInternal(
+        ctx: Context,
+        number: String,
+        sim: PhoneAccountHandle?,
+        outgoingExtras: android.os.Bundle? = null,
+    ): Boolean {
         val tm = ctx.getSystemService(TelecomManager::class.java)
         val resolvedSim = sim ?: resolveDefaultSim(ctx)
         val extras = android.os.Bundle()
+        if (outgoingExtras != null) {
+            extras.putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, outgoingExtras)
+        }
         if (resolvedSim != null && !isEmergency(ctx, number)) {
             extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, resolvedSim)
         }
