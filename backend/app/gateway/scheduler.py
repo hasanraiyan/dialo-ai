@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.identifiers import new_uuid7
 from app.db.session import Database
+from app.gateway.commands import call_command
 from app.gateway.models import CallAuditLog, CallJob, CallResult, Device
 from app.gateway.service import DeviceConnectionHub
 
@@ -143,23 +144,7 @@ async def run_scheduler_tick(
     # Push newly due jobs to online WebSocket devices after commit
     for job, device in to_push:
         if hub.is_connected(device.id):
-            await hub.send_command(
-                device.id,
-                {
-                    "type": "execute_call",
-                    "call": {
-                        "call_id": str(job.call_id),
-                        "phone_number": job.phone_number,
-                        "objective": job.objective,
-                        "instructions": job.instructions,
-                        "language": job.language,
-                        "max_duration_seconds": job.max_duration_seconds,
-                        "if_busy": job.if_busy,
-                        "sim_id": job.sim_id,
-                        "idempotency_key": job.idempotency_key,
-                    },
-                },
-            )
+            await hub.send_command(device.id, call_command(job))
 
     return stats
 

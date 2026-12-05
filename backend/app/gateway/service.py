@@ -332,6 +332,9 @@ async def list_pending_jobs_for_device(
                 sim_id=job.sim_id,
                 idempotency_key=job.idempotency_key,
                 expires_at=job.expires_at,
+                expires_at_ms=(
+                    int(job.expires_at.timestamp() * 1000) if job.expires_at is not None else None
+                ),
                 requires_approval=job.status == "awaiting_approval",
             )
         )

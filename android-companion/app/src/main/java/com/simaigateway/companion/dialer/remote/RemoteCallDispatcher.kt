@@ -200,6 +200,9 @@ class RemoteCallDispatcher(
     fun submit(request: RemoteCallRequest, nowMs: Long = System.currentTimeMillis()): RemoteCallSnapshot {
         store.findByIdempotencyKey(request.idempotencyKey)?.let { return it.snapshot }
         store.get(request.callId)?.let { return it.snapshot }
+        if (request.isExpired(nowMs)) {
+            return saveTerminal(request, RemoteCallStatus.EXPIRED, "expired", "Call request expired.", nowMs)
+        }
 
         adapter.validateDestination(request.phoneNumber)?.let { reason ->
             return saveTerminal(request, RemoteCallStatus.DECLINED, "destination_blocked", reason, nowMs)

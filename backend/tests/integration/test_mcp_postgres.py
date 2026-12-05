@@ -1,13 +1,16 @@
+import asyncio
 import base64
 import hashlib
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import User
 from app.auth.tokens import digest
@@ -41,6 +44,7 @@ from app.mcp_server.tools import (
     tool_make_call,
     tool_schedule_call,
 )
+from app.telephony import service as telephony
 from tests.postgres_fixtures import alembic, isolated_url
 
 pytestmark = pytest.mark.postgres
@@ -71,7 +75,9 @@ async def mcp_db() -> AsyncIterator[Database]:
 
 
 @pytest.mark.asyncio
-async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
+async def test_mcp_oauth_and_nine_tools_postgres(
+    mcp_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with mcp_db.sessions() as session:
         user = User(
             id=new_uuid7(),
@@ -175,21 +181,39 @@ async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
         dev_status = await tool_get_device_status(session, user_id=user.id, scopes=scopes)
         assert dev_status["can_make_call"] is True
 
-        made = await tool_make_call(
-            session,
-            hub,
-            user_id=user.id,
-            client_id=dcr.client_id,
-            grant_id=grant_id,
-            scopes=scopes,
-            require_call_approval=False,
-            phone_number="+919876543210",
-            objective="Ask about appointment availability",
-            idempotency_key="idem_mcp_1",
-        )
+        # Both requests must reach the create path before either can insert.
+        barrier = asyncio.Barrier(2)
+        enforce_quota = telephony.enforce_daily_quota
+
+        async def synchronized_quota(
+            db: AsyncSession, user_id: UUID, now: datetime
+        ) -> None:
+            await enforce_quota(db, user_id, now)
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+
+        async def create() -> dict[str, object]:
+            async with mcp_db.sessions() as request_db:
+                return await tool_make_call(
+                    request_db,
+                    hub,
+                    user_id=user.id,
+                    client_id=dcr.client_id,
+                    grant_id=grant_id,
+                    scopes=scopes,
+                    require_call_approval=False,
+                    phone_number="+919876543210",
+                    objective="Ask about appointment availability",
+                    idempotency_key="idem_mcp_1",
+                )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(telephony, "enforce_daily_quota", synchronized_quota)
+            made, concurrent_retry = await asyncio.gather(create(), create())
+
         assert made["status"] == "accepted"
         call_id = str(made["call_id"])
-        ws.send_json.assert_awaited()
+        assert concurrent_retry["call_id"] == call_id
+        ws.send_json.assert_awaited_once()
 
         # Idempotent retry returns same call_id
         retried = await tool_make_call(

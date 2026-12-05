@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.core.identifiers import new_uuid7
+from app.gateway.commands import call_command
 from app.gateway.models import CallJob
 from app.gateway.schemas import (
     CallEventIn,
@@ -111,6 +112,21 @@ def test_to_call_job_status_computes_duration_and_terminal() -> None:
     assert out.terminal is True
     assert out.connected_duration_seconds == 45
     assert out.ended_by == "ai"
+
+
+def test_call_command_preserves_server_deadline_and_approval() -> None:
+    created = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    deadline = created + timedelta(minutes=10)
+    job = CallJob(call_id=new_uuid7(), created_at=created, expires_at=deadline)
+    command = call_command(job, requires_approval=True)
+    call = command["call"]
+
+    assert command["type"] == "approval_required"
+    assert isinstance(call, dict)
+    assert call["call_id"] == str(job.call_id)
+    assert call["requires_approval"] is True
+    assert call["created_at_ms"] == int(created.timestamp() * 1000)
+    assert call["expires_at_ms"] == int(deadline.timestamp() * 1000)
 
 
 def test_gateway_routes_require_authentication() -> None:
