@@ -906,7 +906,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -918,7 +918,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                     emotionOverride = voiceSession.avatarEmotion,
                     reaction = voiceSession.avatarReaction,
                     reactionId = voiceSession.avatarReactionId,
-                    size = 84.dp,
+                    avatarSize = 84.dp,
                 )
             }
             Row(
@@ -942,11 +942,18 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                     textAlign = TextAlign.Center,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
 
             voiceSession.memoryActivity?.takeIf { voiceSession.error == null }?.let { note ->
-                Text(note, color = c.subtext, fontSize = 12.sp, textAlign = TextAlign.Center)
+                Text(
+                    note,
+                    color = c.subtext,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             voiceSession.error?.let { err ->
@@ -955,6 +962,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                     color = c.red,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
 

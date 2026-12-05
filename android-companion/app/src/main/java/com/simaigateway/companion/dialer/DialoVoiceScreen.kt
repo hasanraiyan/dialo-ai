@@ -256,7 +256,7 @@ internal fun SakuraPortrait(
     emotionOverride: SakuraEmotion?,
     reaction: SakuraReaction?,
     reactionId: Int,
-    size: Dp = 112.dp,
+    avatarSize: Dp = 112.dp,
 ) {
     val c = LocalDialerColors.current
     val emotion = emotionOverride ?: when (phase) {
@@ -357,7 +357,7 @@ internal fun SakuraPortrait(
         phase == DialoVoicePhase.LISTENING -> c.accent.copy(alpha = 0.55f)
         else -> c.divider
     }
-    Box(Modifier.size(size).clip(CircleShape).border(2.dp, ring, CircleShape)
+    Box(Modifier.size(avatarSize).clip(CircleShape).border(2.dp, ring, CircleShape)
         .clickable(onClickLabel = "Blink") { blinkRequest.intValue++ }
         .pointerInput(Unit) {
             detectDragGestures(
