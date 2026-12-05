@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from app.api.admin import config_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.gateway import router as gateway_router
 from app.api.health import router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
@@ -23,6 +24,7 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
 from app.db.session import Database
+from app.gateway.service import DeviceConnectionHub
 
 _logger = logging.getLogger(__name__)
 
@@ -73,6 +75,7 @@ def create_app(
     )
     app.state.settings = config
     app.state.readiness_timeout = config.readiness_timeout
+    app.state.gateway_hub = DeviceConnectionHub()
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
     if config.auth is not None:
@@ -100,4 +103,5 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(config_router)
+    app.include_router(gateway_router)
     return app
