@@ -10,6 +10,7 @@ ALL_MCP_SCOPES: tuple[str, ...] = (
     "calls:read",
     "calls:schedule",
     "transcripts:read",
+    "offline_access",
 )
 
 

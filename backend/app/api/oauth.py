@@ -38,6 +38,7 @@ def _base_url(request: Request) -> str:
 
 
 @router.get("/.well-known/oauth-authorization-server")
+@router.get("/.well-known/oauth-authorization-server/mcp")
 async def oauth_authorization_server_metadata(request: Request) -> dict[str, object]:
     base = _base_url(request)
     return {
@@ -50,7 +51,7 @@ async def oauth_authorization_server_metadata(request: Request) -> dict[str, obj
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none"],
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
         "client_id_metadata_document_supported": True,
     }
 
@@ -168,6 +169,17 @@ async def oauth_token_endpoint(
         data = {k: v[0] for k, v in parsed_form.items() if v}
 
     client_id = data.get("client_id", "").strip()
+    if not client_id:
+        assertion = data.get("client_assertion", "").strip()
+        if assertion:
+            try:
+                import jwt as pyjwt
+
+                unverified = pyjwt.decode(assertion, options={"verify_signature": False})
+                if isinstance(unverified, dict):
+                    client_id = str(unverified.get("sub") or unverified.get("iss") or "").strip()
+            except Exception:
+                client_id = ""
     if not client_id:
         auth = request.headers.get("authorization", "")
         scheme, _, b64 = auth.partition(" ")
