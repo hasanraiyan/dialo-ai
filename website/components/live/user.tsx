@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Data, Fields, Heading, Records, date } from "./data";
+import { Data, Fields, Heading, RecordTable, Records, date } from "./data";
 import { Operation } from "./operation";
 import { GoogleProof, useSession } from "./session";
 
@@ -19,6 +19,99 @@ interface DeviceSession {
   last_activity_at: string;
   expires_at: string;
   revoked_at: string | null;
+}
+
+interface GatewayDeviceSim {
+  sim_id: string;
+  carrier: string;
+  label: string;
+  is_default: boolean;
+}
+
+interface GatewayDevice {
+  device_id: string;
+  name: string;
+  is_default: boolean;
+  online: boolean;
+  availability: string;
+  sims: GatewayDeviceSim[];
+}
+
+interface OAuthGrant {
+  grant_id: string;
+  client_id: string;
+  scopes: string[];
+  require_call_approval: boolean;
+  created_at: string;
+}
+
+function DevicesPanel() {
+  const { api } = useSession();
+  const [rev, setRev] = useState(0);
+  return (
+    <Data<GatewayDevice[]> path="/gateway/devices" revision={rev}>
+      {(items) => (
+        <RecordTable
+          items={items}
+          rowKey={(item) => item.device_id}
+          columns={["Phone", "Connection", "Availability", "SIMs", "Default", "Action"]}
+          row={(item) => [
+            item.name,
+            item.online ? "Online" : "Offline",
+            item.availability === "available" ? "Ready for calls" : "Unavailable",
+            item.sims.map((s) => s.label || s.carrier || s.sim_id).join(", ") || "None",
+            item.is_default ? "Default" : "Secondary",
+            <Operation
+              key="revoke"
+              label="Revoke device"
+              destructive
+              description="Disconnect this Android phone from the Dialo gateway."
+              run={async () => {
+                await api.request("/gateway/devices/" + encodeURIComponent(item.device_id) + "/revoke", {
+                  method: "POST",
+                });
+                setRev((r) => r + 1);
+              }}
+            />,
+          ]}
+        />
+      )}
+    </Data>
+  );
+}
+
+function ClientsPanel() {
+  const { api } = useSession();
+  const [rev, setRev] = useState(0);
+  return (
+    <Data<OAuthGrant[]> path="/oauth/grants" revision={rev}>
+      {(items) => (
+        <RecordTable
+          items={items}
+          rowKey={(item) => item.grant_id}
+          columns={["AI Client", "Scopes", "Call approval", "Connected", "Action"]}
+          row={(item) => [
+            item.client_id,
+            item.scopes.join(", "),
+            item.require_call_approval ? "Required on phone" : "Auto-approved",
+            date(item.created_at),
+            <Operation
+              key="disconnect"
+              label="Disconnect"
+              destructive
+              description="Revoke this AI client's OAuth tokens and telephony access."
+              run={async () => {
+                await api.request("/oauth/grants/" + encodeURIComponent(item.grant_id), {
+                  method: "DELETE",
+                });
+                setRev((r) => r + 1);
+              }}
+            />,
+          ]}
+        />
+      )}
+    </Data>
+  );
 }
 
 function SessionsPanel() {
@@ -117,6 +210,10 @@ export function LiveUser({ section }: { section: string }) {
               Status: profile.status,
             }}
           />
+          <h2 className="font-semibold">Connected Android devices</h2>
+          <DevicesPanel />
+          <h2 className="font-semibold">Authorized AI clients</h2>
+          <ClientsPanel />
           <Data<RuntimeConfig> path="/config">
             {(config) => (
               <Fields
@@ -134,6 +231,8 @@ export function LiveUser({ section }: { section: string }) {
         </>
       ),
     },
+    devices: { title: "Android devices", content: <DevicesPanel /> },
+    clients: { title: "Authorized AI clients", content: <ClientsPanel /> },
     sessions: { title: "Device sessions", content: <SessionsPanel /> },
     profile: {
       title: "Profile",

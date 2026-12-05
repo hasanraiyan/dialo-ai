@@ -169,10 +169,12 @@ async def oauth_revoke_endpoint(
 
 
 @router.get("/oauth/grants", response_model=list[OAuthGrantOut])
+@router.get("/api/v1/oauth/grants", response_model=list[OAuthGrantOut])
 async def list_grants_endpoint(principal: Current, db: Db) -> list[OAuthGrantOut]:
     return await list_user_grants(db, principal.user.id)
 
 
 @router.delete("/oauth/grants/{grant_id}", status_code=204)
+@router.delete("/api/v1/oauth/grants/{grant_id}", status_code=204)
 async def revoke_grant_endpoint(grant_id: UUID, principal: Current, db: Db) -> None:
     await revoke_token_or_grant(db, grant_id=grant_id, user_id=principal.user.id)

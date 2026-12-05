@@ -29,6 +29,8 @@ object CloudAuthManager {
     private const val KEY_BACKEND_URL = "backend_url"
     private const val KEY_SERVER_CLIENT_ID = "server_client_id"
     private const val CRED_FILE = "cloud_auth.enc"
+    const val DEFAULT_BACKEND_URL = "https://api.dialo.hasanraiyan.me"
+    const val DEFAULT_SERVER_CLIENT_ID = "972041161571-j60886gogtegv51pdrhoo0ku1ke33kq1.apps.googleusercontent.com"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     private val http = OkHttpClient.Builder()
@@ -68,7 +70,8 @@ object CloudAuthManager {
 
     fun backendUrl(ctx: Context): String =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_BACKEND_URL, "")?.trim().orEmpty()
+            .getString(KEY_BACKEND_URL, "")?.trim()?.ifBlank { DEFAULT_BACKEND_URL }
+            ?: DEFAULT_BACKEND_URL
 
     fun setBackendUrl(ctx: Context, url: String) {
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -77,7 +80,8 @@ object CloudAuthManager {
 
     fun serverClientId(ctx: Context): String =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_SERVER_CLIENT_ID, "")?.trim().orEmpty()
+            .getString(KEY_SERVER_CLIENT_ID, "")?.trim()?.ifBlank { DEFAULT_SERVER_CLIENT_ID }
+            ?: DEFAULT_SERVER_CLIENT_ID
 
     fun setServerClientId(ctx: Context, id: String) {
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

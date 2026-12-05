@@ -21,6 +21,8 @@ export const PUBLIC_FOOTER_ITEMS: ReadonlyArray<NavItem> = [
 
 export const USER_DASHBOARD_NAV_ITEMS: ReadonlyArray<NavItem> = [
   { href: "/dashboard", label: "Overview", group: "Workspace" },
+  { href: "/dashboard/devices", label: "Android devices", group: "Telephony" },
+  { href: "/dashboard/clients", label: "AI clients", group: "Telephony" },
   { href: "/dashboard/sessions", label: "Sessions", group: "Account" },
   { href: "/dashboard/profile", label: "Profile", group: "Account" },
   { href: "/dashboard/account", label: "Account", group: "Account" },

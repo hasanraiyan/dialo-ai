@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,8 +37,6 @@ fun RemoteCallingSettingsSection() {
 
     LaunchedEffect(Unit) { CloudAuthManager.init(ctx) }
 
-    var backendUrl by remember { mutableStateOf(CloudAuthManager.backendUrl(ctx)) }
-    var serverClientId by remember { mutableStateOf(CloudAuthManager.serverClientId(ctx)) }
     var remoteEnabled by remember { mutableStateOf(DeviceConnection.isRemoteCallingEnabled(ctx)) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -61,32 +58,6 @@ fun RemoteCallingSettingsSection() {
                 },
                 fontSize = 13.sp,
                 color = c.subtext,
-            )
-            Spacer(Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = backendUrl,
-                onValueChange = {
-                    backendUrl = it
-                    CloudAuthManager.setBackendUrl(ctx, it)
-                },
-                label = { Text("Dialo Backend URL") },
-                placeholder = { Text("https://api.dialo.example.com") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-
-            OutlinedTextField(
-                value = serverClientId,
-                onValueChange = {
-                    serverClientId = it
-                    CloudAuthManager.setServerClientId(ctx, it)
-                },
-                label = { Text("Google Server Client ID") },
-                placeholder = { Text("xxx.apps.googleusercontent.com") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
 
