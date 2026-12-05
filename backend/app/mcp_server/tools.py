@@ -478,3 +478,135 @@ async def tool_list_calls(
             for r in rows
         ]
     }
+
+
+def _keyword_score(query: str, text: str) -> float:
+    q = query.strip().lower()
+    t = text.lower()
+    if not q or not t:
+        return 0.0
+    if q in t:
+        return 0.95
+    tokens = [tok for tok in re.split(r"\W+", q) if len(tok) >= 2]
+    if not tokens:
+        return 0.0
+    hits = sum(1 for tok in tokens if tok in t)
+    return (hits / len(tokens)) * 0.7 if hits > 0 else 0.0
+
+
+async def tool_search_call_history(
+    db: AsyncSession,
+    hub: DeviceConnectionHub,
+    *,
+    user_id: UUID,
+    scopes: set[str],
+    query: str,
+    limit: int = 8,
+) -> dict[str, object]:
+    _require_scope(scopes, "calls:read")
+    clean = query.strip()
+    if not clean:
+        return {"source": "none", "query": "", "hits": []}
+    clamped = max(1, min(20, limit))
+
+    # 1. Prefer the user's connected Android device's encrypted semantic index
+    devices = (
+        await db.scalars(
+            select(Device)
+            .where(Device.user_id == user_id, Device.revoked_at.is_(None))
+            .order_by(Device.online.desc(), Device.last_seen_at.desc())
+        )
+    ).all()
+    for dev in devices:
+        if not hub.is_connected(dev.id):
+            continue
+        resp = await hub.request_device(
+            dev.id,
+            {"type": "search_call_history", "query": clean, "limit": clamped},
+            timeout_seconds=8.0,
+        )
+        if resp and resp.get("ok") and isinstance(resp.get("hits"), list):
+            return {
+                "source": "device_semantic_index",
+                "device_id": str(dev.id),
+                "query": clean,
+                "hits": resp["hits"][:clamped],
+            }
+
+    # 2. Fallback: keyword search over cloud CallJob + CallResult + CallEvent transcripts
+    jobs = (
+        await db.scalars(
+            select(CallJob)
+            .where(CallJob.user_id == user_id)
+            .order_by(CallJob.created_at.desc())
+            .limit(100)
+        )
+    ).all()
+    if not jobs:
+        return {"source": "cloud_keyword_fallback", "query": clean, "hits": []}
+
+    job_ids = [j.call_id for j in jobs]
+    results = (
+        await db.scalars(select(CallResult).where(CallResult.call_id.in_(job_ids)))
+    ).all()
+    result_by_id = {r.call_id: r for r in results}
+
+    events = (
+        await db.scalars(
+            select(CallEvent)
+            .where(CallEvent.call_id.in_(job_ids), CallEvent.event_type == "transcript")
+            .order_by(CallEvent.seq.asc())
+        )
+    ).all()
+    transcripts_by_id: dict[UUID, list[str]] = {}
+    for ev in events:
+        try:
+            payload = json.loads(ev.payload_json)
+            speaker = payload.get("speaker", "")
+            text = payload.get("text", "")
+            if text:
+                transcripts_by_id.setdefault(ev.call_id, []).append(
+                    f"{speaker}: {text}" if speaker else text
+                )
+        except Exception:
+            continue
+
+    scored: list[dict[str, object]] = []
+    for job in jobs:
+        res = result_by_id.get(job.call_id)
+        candidates: list[tuple[str, str]] = [
+            ("Objective", f"{job.phone_number} — {job.objective}".strip()),
+        ]
+        if res and res.summary:
+            candidates.append(("Summary", res.summary))
+        for line in transcripts_by_id.get(job.call_id, []):
+            candidates.append(("Transcript", line))
+
+        best_score = 0.0
+        best_kind = ""
+        best_excerpt = ""
+        for kind, text in candidates:
+            s = _keyword_score(clean, text)
+            if s > best_score:
+                best_score = s
+                best_kind = kind
+                best_excerpt = text[:280]
+        if best_score > 0.0:
+            scored.append(
+                {
+                    "call_id": str(job.call_id),
+                    "phone_number": job.phone_number,
+                    "timestamp": job.created_at.isoformat(),
+                    "kind": best_kind,
+                    "excerpt": best_excerpt,
+                    "score": round(best_score, 4),
+                    "semantic": False,
+                }
+            )
+
+    scored.sort(key=lambda h: float(h["score"]), reverse=True)
+    return {
+        "source": "cloud_keyword_fallback",
+        "query": clean,
+        "hits": scored[:clamped],
+    }

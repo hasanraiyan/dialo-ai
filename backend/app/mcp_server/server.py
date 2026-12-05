@@ -22,6 +22,7 @@ from app.mcp_server.tools import (
     tool_list_devices,
     tool_make_call,
     tool_schedule_call,
+    tool_search_call_history,
 )
 
 
@@ -177,6 +178,16 @@ def create_mcp_server(
         async with get_database().sessions() as db:
             return await tool_list_calls(
                 db, user_id=user_id, client_id=client_id, scopes=scopes, status=status, limit=limit
+            )
+
+    @mcp.tool(
+        description="Search saved AI call notes, summaries, and transcripts by meaning or keyword."
+    )
+    async def search_call_history(query: str, limit: int = 8) -> dict[str, object]:
+        user_id, _, _, scopes, _ = _auth_context()
+        async with get_database().sessions() as db:
+            return await tool_search_call_history(
+                db, hub, user_id=user_id, scopes=scopes, query=query, limit=limit
             )
 
     return mcp

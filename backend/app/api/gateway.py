@@ -234,6 +234,10 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
                     async with database.sessions() as db:
                         merged = await db.merge(device)
                         await store_call_result(db, merged, UUID(raw_call_id), res)
+            elif msg_type == "rpc_response":
+                raw_req_id = msg.get("request_id")
+                if isinstance(raw_req_id, str):
+                    hub.resolve_request(device.id, raw_req_id, msg)
     except WebSocketDisconnect:
         pass
     finally:

@@ -1,8 +1,9 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import WebSocket
 from sqlalchemy import select, update
@@ -66,6 +67,7 @@ class DeviceConnectionHub:
 
     def __init__(self) -> None:
         self._connections: dict[UUID, WebSocket] = {}
+        self._pending_requests: dict[UUID, dict[str, asyncio.Future[dict[str, object]]]] = {}
 
     async def register(self, device_id: UUID, ws: WebSocket) -> None:
         previous = self._connections.get(device_id)
@@ -79,6 +81,11 @@ class DeviceConnectionHub:
     def unregister(self, device_id: UUID, ws: WebSocket) -> None:
         if self._connections.get(device_id) is ws:
             self._connections.pop(device_id, None)
+            pending = self._pending_requests.pop(device_id, None)
+            if pending:
+                for fut in pending.values():
+                    if not fut.done():
+                        fut.set_exception(ConnectionError("Device disconnected"))
 
     def is_connected(self, device_id: UUID) -> bool:
         return device_id in self._connections
@@ -94,6 +101,46 @@ class DeviceConnectionHub:
             _logger.warning("gateway_ws_send_failed", extra={"device_id": str(device_id)})
             self._connections.pop(device_id, None)
             return False
+
+    def resolve_request(
+        self, device_id: UUID, request_id: str, payload: dict[str, object]
+    ) -> bool:
+        pending = self._pending_requests.get(device_id)
+        if not pending:
+            return False
+        fut = pending.pop(request_id, None)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(payload)
+        return True
+
+    async def request_device(
+        self,
+        device_id: UUID,
+        message: dict[str, object],
+        *,
+        timeout_seconds: float = 8.0,
+    ) -> dict[str, object] | None:
+        if not self.is_connected(device_id):
+            return None
+        request_id = str(uuid4())
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, object]] = loop.create_future()
+        bucket = self._pending_requests.setdefault(device_id, {})
+        bucket[request_id] = fut
+        try:
+            sent = await self.send_command(device_id, {**message, "request_id": request_id})
+            if not sent:
+                return None
+            return await asyncio.wait_for(fut, timeout=timeout_seconds)
+        except (asyncio.TimeoutError, ConnectionError):
+            return None
+        finally:
+            bucket = self._pending_requests.get(device_id)
+            if bucket is not None:
+                bucket.pop(request_id, None)
+                if not bucket:
+                    self._pending_requests.pop(device_id, None)
 
 
 async def _replace_sims(

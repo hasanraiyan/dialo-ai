@@ -327,7 +327,7 @@ class ToolCoreArchitectureTest {
         assertTrue(reg.toolsInGroup(ToolGroups.ALARMS).size == 3)
         assertTrue(reg.toolsInGroup(ToolGroups.NAVIGATION).size == 2)
         assertTrue(reg.toolsInGroup(ToolGroups.DEVICE).size == 2)
-        assertTrue(reg.toolsInGroup(ToolGroups.PHONE).size == 10)
+        assertTrue(reg.toolsInGroup(ToolGroups.PHONE).size == 11)
         // SIM call AI isolation
         for (sim in listOf("note", "set_caller", "set_outcome", "flag_for_user", "end_call")) {
             assertNull("SIM call tool $sim leaked into registry", reg.findByName(sim))

@@ -10,8 +10,11 @@ import androidx.compose.runtime.setValue
 import com.simaigateway.companion.dialer.AiCallSession
 import com.simaigateway.companion.dialer.AiPower
 import com.simaigateway.companion.dialer.CallManager
+import com.simaigateway.companion.dialer.CallRecords
 import com.simaigateway.companion.dialer.DialerData
 import com.simaigateway.companion.dialer.HelperControl
+import com.simaigateway.companion.dialer.search.CallSearchIndex
+import com.simaigateway.companion.dialer.search.CloudEmbeddingClient
 import com.simaigateway.companion.lab.LabLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -415,6 +418,40 @@ object DeviceConnection {
                 if (callId.isNotBlank()) {
                     pendingApprovals.removeAll { it.callId == callId }
                     dispatcher.cancel(callId, reason)?.let { pushCallSnapshot(app, it) }
+                }
+            }
+            "search_call_history" -> {
+                val requestId = o.optString("request_id")
+                val query = o.optString("query", "").trim()
+                val limit = o.optInt("limit", 8).coerceIn(1, 20)
+                if (requestId.isNotBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        val hitsArr = JSONArray()
+                        if (query.isNotEmpty()) {
+                            CallRecords.init(app)
+                            val records = CallRecords.list
+                            val embedder = CloudEmbeddingClient.currentProvider(app)
+                            val hits = CallSearchIndex.shared(app).search(query, records, embedder, limit)
+                            for (h in hits) {
+                                hitsArr.put(
+                                    JSONObject()
+                                        .put("call_id", h.callId)
+                                        .put("who", h.who)
+                                        .put("timestamp_ms", h.timestampMs)
+                                        .put("kind", h.kind.label)
+                                        .put("excerpt", h.excerpt)
+                                        .put("score", h.score.toDouble())
+                                        .put("semantic", h.semantic)
+                                )
+                            }
+                        }
+                        val resp = JSONObject()
+                            .put("type", "rpc_response")
+                            .put("request_id", requestId)
+                            .put("ok", true)
+                            .put("hits", hitsArr)
+                        activeWs?.send(resp.toString())
+                    }
                 }
             }
         }

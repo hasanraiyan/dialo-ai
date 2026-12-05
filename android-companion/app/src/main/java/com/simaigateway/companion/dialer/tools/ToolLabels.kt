@@ -20,6 +20,7 @@ object ToolLabels {
         "get_live_call" to Label("Current call", "Whether a call is happening right now and with whom."),
         "list_ai_calls" to Label("AI call history", "Calls the AI answered or made, with summaries."),
         "get_ai_call" to Label("AI call details", "Summary, notes and transcript of one AI call."),
+        "search_call_history" to Label("Search AI calls", "Find past AI calls by meaning or keyword."),
         // Rules and automation
         "list_rules" to Label("Read call assistant settings", "Shows the phone-call assistant's persona and incoming-call rules."),
         "propose_rule" to Label("Add a call rule", "Saves when to ring you, let the assistant answer, or decline."),
