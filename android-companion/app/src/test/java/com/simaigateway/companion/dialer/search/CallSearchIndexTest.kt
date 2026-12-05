@@ -115,6 +115,17 @@ class CallSearchIndexTest {
         assertTrue(geminiModels.any { it.id == "text-embedding-004" && it.embedding })
     }
 
+    @Test
+    fun `binary ByteBuffer vector encoding round-trips cleanly`() {
+        val original = floatArrayOf(0.125f, -0.5f, 1.25f, 0f, -0.987654f)
+        val encoded = encodeVectorBase64(original)
+        val decoded = decodeVectorBase64(encoded)
+        assertEquals(original.size, decoded.size)
+        for (i in original.indices) {
+            assertEquals(original[i], decoded[i], 1e-6f)
+        }
+    }
+
     private class FakeSemanticEmbedder(private val key: String) : EmbeddingProvider {
         override fun modelKey(): String = key
         override fun embed(texts: List<String>): Result<List<FloatArray>> =

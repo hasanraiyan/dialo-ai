@@ -216,7 +216,11 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
                 item { SectionLabel("Automation & Persona") }
                 item {
                     LaunchedEffect(Unit) { AiAutomation.init(ctx); CallRecords.init(ctx) }
-                    CardRow(0, 3, Modifier.clickable { openAutomation() }) {
+                    val index = remember(ctx) { com.simaigateway.companion.dialer.search.CallSearchIndex.shared(ctx) }
+                    var indexedCount by remember { mutableStateOf(index.indexedRecordCount()) }
+                    var indexBusy by remember { mutableStateOf(false) }
+                    val indexScope = rememberCoroutineScope()
+                    CardRow(0, 4, Modifier.clickable { openAutomation() }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
                             Text("AI automation and rules", fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -225,13 +229,63 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
                             )
                         }
                     }
-                    CardRow(1, 3, Modifier.clickable { openHistory() }) {
+                    CardRow(1, 4, Modifier.clickable { openHistory() }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
                             Text("AI call history", fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${CallRecords.list.size} saved · Summaries & transcripts", fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    CardRow(2, 3, Modifier.clickable { openPersona() }) {
+                    CardRow(2, 4) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Call search index", fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val hasEmb = AiStore.embedding != null
+                                val statusText = when {
+                                    indexBusy -> "Indexing…"
+                                    !hasEmb -> "No embedding model set"
+                                    else -> "$indexedCount of ${CallRecords.list.size} calls indexed"
+                                }
+                                Text(statusText, fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            androidx.compose.material3.TextButton(
+                                enabled = !indexBusy && AiStore.embedding != null,
+                                onClick = {
+                                    indexScope.launch {
+                                        indexBusy = true
+                                        withContext(Dispatchers.IO) {
+                                            val emb = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(ctx)
+                                            if (emb != null) {
+                                                index.rebuildForModel(CallRecords.list, emb)
+                                            }
+                                            indexedCount = index.indexedRecordCount()
+                                        }
+                                        indexBusy = false
+                                    }
+                                }
+                            ) {
+                                Text("Reindex", color = if (!indexBusy && AiStore.embedding != null) c.accent else c.subtext)
+                            }
+                            androidx.compose.material3.TextButton(
+                                enabled = !indexBusy && indexedCount > 0,
+                                onClick = {
+                                    indexScope.launch {
+                                        indexBusy = true
+                                        withContext(Dispatchers.IO) {
+                                            index.clear()
+                                            indexedCount = index.indexedRecordCount()
+                                        }
+                                        indexBusy = false
+                                    }
+                                }
+                            ) {
+                                Text("Delete", color = if (!indexBusy && indexedCount > 0) c.red else c.subtext)
+                            }
+                        }
+                    }
+                    CardRow(3, 4, Modifier.clickable { openPersona() }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
                             Text("AI persona", fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("Voice, tone, language, and limits", fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)

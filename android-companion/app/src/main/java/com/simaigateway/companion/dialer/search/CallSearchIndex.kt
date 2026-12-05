@@ -10,7 +10,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Base64
 import kotlin.math.sqrt
 
 enum class ChunkKind(val label: String) {
@@ -54,6 +57,20 @@ interface CallIndexStorage {
     fun save(index: PersistedCallIndex)
 }
 
+internal fun encodeVectorBase64(vec: FloatArray): String {
+    val buf = ByteBuffer.allocate(vec.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    buf.asFloatBuffer().put(vec)
+    return Base64.getEncoder().encodeToString(buf.array())
+}
+
+internal fun decodeVectorBase64(b64: String): FloatArray {
+    if (b64.isEmpty()) return FloatArray(0)
+    val bytes = Base64.getDecoder().decode(b64)
+    val floats = FloatArray(bytes.size / 4)
+    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
+    return floats
+}
+
 class EncryptedCallIndexStorage(private val file: File) : CallIndexStorage {
     override fun load(): PersistedCallIndex {
         if (!file.exists()) return PersistedCallIndex(null, emptyMap(), emptyList())
@@ -70,8 +87,12 @@ class EncryptedCallIndexStorage(private val file: File) : CallIndexStorage {
             val entries = (0 until arr.length()).map { i ->
                 val item = arr.getJSONObject(i)
                 val c = item.getJSONObject("chunk")
-                val vecArr = item.getJSONArray("vector")
-                val vec = FloatArray(vecArr.length()) { j -> vecArr.getDouble(j).toFloat() }
+                val vec = if (item.has("vec_b64")) {
+                    decodeVectorBase64(item.getString("vec_b64"))
+                } else {
+                    val vecArr = item.getJSONArray("vector")
+                    FloatArray(vecArr.length()) { j -> vecArr.getDouble(j).toFloat() }
+                }
                 IndexedChunk(
                     chunk = CallChunk(
                         chunkId = c.getString("chunk_id"),
@@ -103,9 +124,7 @@ class EncryptedCallIndexStorage(private val file: File) : CallIndexStorage {
                     .put("speaker", entry.chunk.speaker)
                     .put("timestamp_ms", entry.chunk.timestampMs)
                     .put("text", entry.chunk.text)
-                val v = JSONArray()
-                entry.vector.forEach { f -> v.put(f.toDouble()) }
-                arr.put(JSONObject().put("chunk", c).put("vector", v))
+                arr.put(JSONObject().put("chunk", c).put("vec_b64", encodeVectorBase64(entry.vector)))
             }
             val root = JSONObject()
                 .put("model_key", index.modelKey ?: "")
@@ -230,6 +249,15 @@ class CallSearchIndex(private val storage: CallIndexStorage? = null) {
     fun indexedRecordCount(): Int {
         ensureLoaded()
         return revisions.size
+    }
+
+    @Synchronized
+    fun clear() {
+        ensureLoaded()
+        activeModelKey = null
+        revisions.clear()
+        entries.clear()
+        persist()
     }
 
     fun indexRecord(record: CallRecord, embedder: EmbeddingProvider): Boolean {
