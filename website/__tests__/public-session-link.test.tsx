@@ -30,8 +30,8 @@ describe("public header account link", () => {
     const { PublicShell } = await import("@/components/shells/public-shell");
     render(<PublicShell>Dialo</PublicShell>);
 
-    expect(await screen.findByRole("link", { name: label, exact: true })).toHaveAttribute("href", "/dashboard");
-    expect(screen.queryByRole("link", { name: otherLabel, exact: true })).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: label })).toHaveAttribute("href", "/dashboard");
+    expect(screen.queryByRole("link", { name: otherLabel })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith("/me", { signal: expect.any(AbortSignal) });
   });
 });
