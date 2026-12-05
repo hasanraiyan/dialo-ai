@@ -156,7 +156,7 @@ internal suspend fun importLibraryItemFromUri(
                     com.simaigateway.companion.dialer.search.DocumentExtractor.extractPdf(context, it)
                 } ?: throw IOException("Unable to open PDF.")
                 val bytes = extracted.toByteArray(Charsets.UTF_8)
-                importWithUniqueName(base, "txt") { candidate ->
+                importWithUniqueName(base, ext.ifBlank { "pdf" }) { candidate ->
                     vfs.importLibraryText(importActor, candidate) { bytes.inputStream() }
                 }
             }
@@ -165,7 +165,7 @@ internal suspend fun importLibraryItemFromUri(
                     com.simaigateway.companion.dialer.search.DocumentExtractor.extractDocx(it)
                 } ?: throw IOException("Unable to open Word document.")
                 val bytes = extracted.toByteArray(Charsets.UTF_8)
-                importWithUniqueName(base, "txt") { candidate ->
+                importWithUniqueName(base, ext.ifBlank { "docx" }) { candidate ->
                     vfs.importLibraryText(importActor, candidate) { bytes.inputStream() }
                 }
             }
