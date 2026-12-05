@@ -346,7 +346,7 @@ internal fun LibraryScreen(
     }
 
     fun openAnyImport() {
-        if (onChooseImage != null) {
+        if (onChooseImage != null && onChooseFile == null) {
             openImageFiles()
         } else {
             picker.launch(
@@ -552,7 +552,7 @@ internal fun LibraryScreen(
                             }
                         }
                         CardRow(1, 2, modifier = Modifier.clickable(enabled = fs != null && !busy) {
-                            openImageFiles()
+                            if (onChooseFile != null) openAnyImport() else openImageFiles()
                         }) {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -561,8 +561,8 @@ internal fun LibraryScreen(
                             ) {
                                 Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("Image files", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                    Text("Pick JPEG, PNG, or WebP from storage", color = colors.subtext, fontSize = 13.sp)
+                                    Text(if (onChooseFile != null) "Files & documents" else "Image files", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                    Text(if (onChooseFile != null) "Pick PDF, Word (.docx), text, or images" else "Pick JPEG, PNG, or WebP from storage", color = colors.subtext, fontSize = 13.sp)
                                 }
                             }
                         }

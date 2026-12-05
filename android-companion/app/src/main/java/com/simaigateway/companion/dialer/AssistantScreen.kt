@@ -451,9 +451,12 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                                     "image/webp",
                                     "image/svg+xml",
                                     "text/*",
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                     "application/json",
                                     "application/xml",
                                     "application/javascript",
+                                    "application/octet-stream",
                                 )
                             )
                             AttachmentSource.LIBRARY -> attachmentSource = source
