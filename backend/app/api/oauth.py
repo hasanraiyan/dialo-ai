@@ -51,6 +51,7 @@ async def oauth_authorization_server_metadata(request: Request) -> dict[str, obj
 
 
 @router.get("/.well-known/oauth-protected-resource")
+@router.get("/.well-known/oauth-protected-resource/mcp")
 async def oauth_protected_resource_metadata(request: Request) -> dict[str, object]:
     base = _base_url(request)
     return {
