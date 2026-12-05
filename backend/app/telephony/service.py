@@ -83,19 +83,31 @@ async def enforce_daily_quota(db: AsyncSession, user_id: UUID, now: datetime) ->
         raise ValueError("Daily remote call quota exceeded.")
 
 
+class IdempotencyConflict(ValueError):
+    pass
+
+
 async def _replay_call(
-    db: AsyncSession, user_id: UUID, idempotency_key: str | None, mode: str
+    db: AsyncSession,
+    user_id: UUID,
+    idempotency_key: str | None,
+    mode: str,
+    project_id: UUID | None,
+    fingerprint: bytes | None,
 ) -> dict[str, object] | None:
     if not idempotency_key:
         return None
     existing = await db.scalar(
         select(CallJob).where(
             CallJob.user_id == user_id,
+            CallJob.project_id == project_id,
             CallJob.idempotency_key == idempotency_key,
         )
     )
     if existing is None:
         return None
+    if fingerprint is not None and existing.request_fingerprint != fingerprint:
+        raise IdempotencyConflict("The idempotency key was already used with different inputs.")
     if existing.mode != mode:
         raise ValueError("The idempotency key was already used for a different call mode.")
     return {
@@ -127,6 +139,8 @@ async def create_call(
     device_id: str | None = None,
     sim_id: str | None = None,
     idempotency_key: str | None = None,
+    project_id: UUID | None = None,
+    request_fingerprint: bytes | None = None,
 ) -> dict[str, object]:
     require_scope(scopes, "calls:write")
     clean_number = validate_phone_number(phone_number)
@@ -140,7 +154,9 @@ async def create_call(
     duration = clamp_duration(max_duration_seconds)
     now = utcnow()
 
-    existing = await _replay_call(db, user_id, idempotency_key, mode)
+    existing = await _replay_call(
+        db, user_id, idempotency_key, mode, project_id, request_fingerprint
+    )
     if existing is not None:
         return existing
 
@@ -152,6 +168,7 @@ async def create_call(
             raise ValueError("An Android device connected with native call support is required.")
         if not dev.default_dialer or not dev.remote_calling_enabled:
             raise ValueError("The device must be the default dialer with remote calling enabled.")
+    if mode == "native" or project_id is not None:
         if (
             sim_id
             and await db.scalar(
@@ -181,6 +198,8 @@ async def create_call(
         user_id=user_id,
         device_id=dev.id,
         client_id=client_id,
+        project_id=project_id,
+        request_fingerprint=request_fingerprint,
         grant_id=grant_id,
         phone_number=clean_number,
         mode=mode,
@@ -202,7 +221,7 @@ async def create_call(
         user_id=user_id,
         call_id=job.call_id,
         device_id=dev.id,
-        actor_type="mcp_client",
+        actor_type="developer_key" if project_id is not None else "mcp_client",
         action="make_call_requested",
         detail_json=json.dumps({"client_id": client_id, "status": initial_status}),
         created_at=now,
@@ -215,7 +234,9 @@ async def create_call(
         # after rolling back the savepoint, leaving the outer transaction usable.
         if getattr(error.orig, "sqlstate", None) != "23505":
             raise
-        existing = await _replay_call(db, user_id, idempotency_key, mode)
+        existing = await _replay_call(
+            db, user_id, idempotency_key, mode, project_id, request_fingerprint
+        )
         if existing is None:
             raise
         return existing
@@ -243,7 +264,11 @@ async def get_call_status(
 ) -> dict[str, object]:
     require_scope(scopes, "calls:read")
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        select(CallJob).where(
+            CallJob.call_id == UUID(call_id),
+            CallJob.user_id == user_id,
+            CallJob.project_id.is_(None),
+        )
     )
     if job is None:
         raise ValueError("Call not found.")
@@ -272,12 +297,19 @@ async def cancel_call(
     scopes: set[str],
     call_id: str,
     reason: str = "User requested cancellation",
+    project_id: UUID | None = None,
+    allowed_statuses: frozenset[str] | None = None,
 ) -> dict[str, object]:
     require_scope(scopes, "calls:write")
     job = await db.scalar(
         select(CallJob)
-        .where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        .where(
+            CallJob.call_id == UUID(call_id),
+            CallJob.user_id == user_id,
+            CallJob.project_id == project_id,
+        )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if job is None:
         raise ValueError("Call not found.")
@@ -286,8 +318,14 @@ async def cancel_call(
     if job.status in TERMINAL_CALL_STATUSES:
         return {"call_id": str(job.call_id), "status": job.status, "cancelled": False}
 
+    if allowed_statuses is not None and job.status not in allowed_statuses:
+        raise ValueError("The call is in a state that does not support this action.")
     now = utcnow()
-    should_notify = job.mode == "native" or job.status in {"dialing", "ringing", "in_progress"}
+    should_notify = (
+        job.project_id is not None
+        or job.mode == "native"
+        or job.status in {"dialing", "ringing", "in_progress"}
+    )
     job.status = "cancelled"
     job.ended_at = now
     job.ended_by = "cancelled"

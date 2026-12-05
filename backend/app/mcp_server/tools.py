@@ -163,7 +163,11 @@ async def tool_get_call_result(
     if resp and isinstance(resp.get("result"), dict):
         return resp["result"]
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        select(CallJob).where(
+            CallJob.call_id == UUID(call_id),
+            CallJob.user_id == user_id,
+            CallJob.project_id.is_(None),
+        )
     )
     if job is None:
         raise ValueError("Call not found.")
@@ -217,7 +221,11 @@ async def tool_get_call_transcript(
     if resp and isinstance(resp.get("data"), dict):
         return resp["data"]
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        select(CallJob).where(
+            CallJob.call_id == UUID(call_id),
+            CallJob.user_id == user_id,
+            CallJob.project_id.is_(None),
+        )
     )
     if job is None:
         raise ValueError("Call not found.")
@@ -275,7 +283,9 @@ async def tool_list_calls(
             return {"source": "device", "calls": resp["calls"][:clamped]}
     stmt = (
         select(CallJob)
-        .where(CallJob.user_id == user_id, CallJob.client_id == client_id)
+        .where(
+            CallJob.user_id == user_id, CallJob.client_id == client_id, CallJob.project_id.is_(None)
+        )
         .order_by(CallJob.created_at.desc())
         .limit(clamped)
     )
@@ -355,7 +365,7 @@ async def tool_search_call_history(
     jobs = (
         await db.scalars(
             select(CallJob)
-            .where(CallJob.user_id == user_id)
+            .where(CallJob.user_id == user_id, CallJob.project_id.is_(None))
             .order_by(CallJob.created_at.desc())
             .limit(100)
         )

@@ -12,7 +12,7 @@ def call_command(job: CallJob, *, requires_approval: bool = False) -> dict[str, 
         "max_duration_seconds": job.max_duration_seconds,
         "if_busy": job.if_busy,
         "sim_id": job.sim_id,
-        "idempotency_key": job.idempotency_key,
+        "idempotency_key": str(job.call_id) if job.project_id else job.idempotency_key,
         "created_at_ms": int(job.created_at.timestamp() * 1000),
         "requires_approval": requires_approval,
     }

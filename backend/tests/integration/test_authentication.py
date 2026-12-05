@@ -404,3 +404,99 @@ async def test_browser_cookie_csrf_and_logout(services, google):
     assert logged_out.status_code == 204 and "Max-Age=0" in logged_out.headers["Set-Cookie"]
     assert REFRESH_COOKIE not in first.cookies
     assert (await first.get("/api/v1/me", headers=bearer(rotated.json()))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_developer_key_voice_api(services, google):
+    client, _, _, _ = services
+    owner = bearer(await sign_in(client, google, "voice-developer-owner"))
+    outsider = bearer(await sign_in(client, google, "voice-developer-outsider"))
+
+    project = await client.post("/api/v1/projects", json={"name": "Voice"}, headers=owner)
+    assert project.status_code == 201, project.text
+    path = f"/api/v1/projects/{project.json()['id']}"
+    dev = await client.post(
+        "/api/v1/gateway/devices/register",
+        json={"name": "Test Android", "sims": [{"sim_id": "sim_001"}]},
+        headers=owner,
+    )
+    assert dev.status_code == 201, dev.text
+    device_id = dev.json()["device_id"]
+    hb = await client.post(
+        "/api/v1/gateway/device/heartbeat",
+        json={"default_dialer": True, "remote_calling_enabled": True},
+        headers={"X-Device-Token": dev.json()["device_token"]},
+    )
+    assert hb.status_code == 200, hb.text
+
+    grant = f"{path}/devices/{device_id}"
+    assert (await client.put(grant, headers=outsider)).status_code == 404
+    assert (await client.put(grant, headers=owner)).status_code == 204
+    key_payload = {
+        "name": "CI key",
+        "device_id": device_id,
+        "scopes": ["devices:read", "calls:create", "calls:read", "calls:control"],
+    }
+    issued = await client.post(f"{path}/api-keys", json=key_payload, headers=owner)
+    assert issued.status_code == 201, issued.text
+    assert issued.headers["cache-control"] == "no-store"
+    secret = issued.json()["secret"]
+    headers = {"Authorization": f"Bearer {secret}", "Idempotency-Key": "integration-call"}
+    assert (await client.get("/api/v1/devices", headers=owner)).status_code == 401
+    devices = await client.get("/api/v1/devices", headers=headers)
+    assert [device["device_id"] for device in devices.json()] == [device_id]
+    summary = await client.get(f"{path}/api-keys", headers=owner)
+    assert "secret" not in summary.json()[0] and summary.json()[0]["last_used_at"] is not None
+
+    request = {
+        "to": "+919876543210",
+        "device_id": device_id,
+        "sim_id": "sim_001",
+        "mode": "managed_ai",
+        "agent": {"instructions": "Confirm the appointment."},
+    }
+    created = await client.post("/api/v1/calls", json=request, headers=headers)
+    assert created.status_code == 202, created.text
+    call_id = created.json()["id"]
+    retry = await client.post("/api/v1/calls", json=request, headers=headers)
+    assert retry.json()["id"] == call_id
+    conflict = await client.post(
+        "/api/v1/calls", json={**request, "to": "+919876543211"}, headers=headers
+    )
+    assert conflict.status_code == 409
+    calls = await client.get("/api/v1/calls", headers=headers)
+    assert [call["id"] for call in calls.json()["calls"]] == [call_id]
+
+    other = await client.post("/api/v1/projects", json={"name": "Other"}, headers=owner)
+    other_path = f"/api/v1/projects/{other.json()['id']}"
+    assert (await client.put(f"{other_path}/devices/{device_id}", headers=owner)).status_code == 204
+    other_key = await client.post(f"{other_path}/api-keys", json=key_payload, headers=owner)
+    other_headers = {**headers, "Authorization": f"Bearer {other_key.json()['secret']}"}
+    assert (await client.get(f"/api/v1/calls/{call_id}", headers=other_headers)).status_code == 404
+    second_call = await client.post("/api/v1/calls", json=request, headers=other_headers)
+    assert second_call.status_code == 202 and second_call.json()["id"] != call_id
+
+    cancelled = await client.post(f"/api/v1/calls/{call_id}/cancel", headers=headers)
+    assert cancelled.json()["status"] == "cancelled"
+    assert (await client.get(f"/api/v1/calls/{call_id}/events", headers=headers)).json() == []
+    late_event = await client.post(
+        f"/api/v1/gateway/device/jobs/{call_id}/events",
+        json={
+            "seq": 1,
+            "event_type": "state_changed",
+            "status": "dialing",
+            "phone_state": "dialing",
+            "agent_state": "idle",
+        },
+        headers={"X-Device-Token": dev.json()["device_token"]},
+    )
+    assert late_event.status_code == 200 and late_event.json()["status"] == "cancelled"
+
+    key_path = f"{path}/api-keys/{issued.json()['id']}"
+    rotated = await client.post(f"{key_path}/rotate", headers=owner)
+    assert rotated.status_code == 201, rotated.text
+    assert (await client.get("/api/v1/devices", headers=headers)).status_code == 401
+    new_headers = {"Authorization": f"Bearer {rotated.json()['secret']}"}
+    assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 200
+    assert (await client.delete(grant, headers=owner)).status_code == 204
+    assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 404

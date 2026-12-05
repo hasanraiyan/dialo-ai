@@ -14,9 +14,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api.admin import config_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.developer import router as developer_router
 from app.api.gateway import router as gateway_router
 from app.api.health import router
 from app.api.oauth import router as oauth_router
+from app.api.voice import router as voice_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -153,7 +155,9 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(config_router)
+    app.include_router(developer_router)
     app.include_router(gateway_router)
     app.include_router(oauth_router)
+    app.include_router(voice_router)
     app.mount("/mcp", mcp_app)
     return app

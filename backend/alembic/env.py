@@ -11,6 +11,8 @@ from app.control import models as control_models  # noqa: F401
 from app.core.config import ConfigurationError, load_settings
 from app.db.base import Base
 from app.db.session import create_engine
+from app.developer import models as developer_models  # noqa: F401
+from app.gateway import models as gateway_models  # noqa: F401
 
 
 def migrate(connection: Connection) -> None:

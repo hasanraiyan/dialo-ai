@@ -95,13 +95,24 @@ class CallJob(Base):
             "user_id",
             "idempotency_key",
             unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("project_id IS NULL AND idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "uq_call_jobs_project_idempotency",
+            "project_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("project_id IS NOT NULL AND idempotency_key IS NOT NULL"),
         ),
     )
 
     call_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid7)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     device_id: Mapped[UUID] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("developer_projects.id", ondelete="CASCADE")
+    )
+    request_fingerprint: Mapped[bytes | None] = mapped_column(LargeBinary)
     client_id: Mapped[str | None] = mapped_column(String(128))
     grant_id: Mapped[UUID | None] = mapped_column(Uuid)
     phone_number: Mapped[str] = mapped_column(String(32))

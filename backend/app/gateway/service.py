@@ -6,7 +6,7 @@ from secrets import token_urlsafe
 from uuid import UUID, uuid4
 
 from fastapi import WebSocket
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.tokens import digest
@@ -147,13 +147,13 @@ class DeviceConnectionHub:
             if not sent:
                 return None
             return await asyncio.wait_for(fut, timeout=timeout_seconds)
-        except (asyncio.TimeoutError, ConnectionError):
+        except (TimeoutError, ConnectionError):
             return None
         finally:
-            bucket = self._pending_requests.get(device_id)
-            if bucket is not None:
-                bucket.pop(request_id, None)
-                if not bucket:
+            pending = self._pending_requests.get(device_id)
+            if pending is not None:
+                pending.pop(request_id, None)
+                if not pending:
                     self._pending_requests.pop(device_id, None)
 
 
@@ -352,7 +352,7 @@ async def list_pending_jobs_for_device(
                 max_duration_seconds=job.max_duration_seconds,
                 if_busy=job.if_busy,
                 sim_id=job.sim_id,
-                idempotency_key=job.idempotency_key,
+                idempotency_key=str(job.call_id) if job.project_id else job.idempotency_key,
                 expires_at=job.expires_at,
                 expires_at_ms=(
                     int(job.expires_at.timestamp() * 1000) if job.expires_at is not None else None
@@ -373,7 +373,9 @@ async def record_call_event(
     )
     if job is None:
         return None
-    if job.mode == "native" and job.status in {"cancelled", "expired"}:
+    if (job.project_id is not None or job.mode == "native") and job.status in {
+        "cancelled", "expired"
+    }:
         return job
     now = _utcnow()
     db.add(
@@ -448,14 +450,17 @@ async def store_call_result(
     return row
 
 
-async def list_user_devices(db: AsyncSession, user_id: UUID) -> list[DeviceSummaryOut]:
-    devices = (
-        await db.scalars(
-            select(Device)
-            .where(Device.user_id == user_id, Device.revoked_at.is_(None))
-            .order_by(Device.is_default.desc(), Device.created_at.asc())
-        )
-    ).all()
+async def list_user_devices(
+    db: AsyncSession, user_id: UUID, *, allowed_ids: Select[tuple[UUID]] | None = None
+) -> list[DeviceSummaryOut]:
+    query = (
+        select(Device)
+        .where(Device.user_id == user_id, Device.revoked_at.is_(None))
+        .order_by(Device.is_default.desc(), Device.created_at.asc())
+    )
+    if allowed_ids is not None:
+        query = query.where(Device.id.in_(allowed_ids))
+    devices = (await db.scalars(query)).all()
     if not devices:
         return []
     device_ids = [d.id for d in devices]
