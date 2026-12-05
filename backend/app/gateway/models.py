@@ -87,6 +87,7 @@ class CallJob(Base):
             "max_duration_seconds >= 30 AND max_duration_seconds <= 300",
             name="ck_call_jobs_duration",
         ),
+        CheckConstraint("mode IN ('managed_ai', 'native')", name="ck_call_jobs_mode"),
         Index("ix_call_jobs_user_created", "user_id", "created_at"),
         Index("ix_call_jobs_device_status", "device_id", "status"),
         Index(
@@ -104,6 +105,7 @@ class CallJob(Base):
     client_id: Mapped[str | None] = mapped_column(String(128))
     grant_id: Mapped[UUID | None] = mapped_column(Uuid)
     phone_number: Mapped[str] = mapped_column(String(32))
+    mode: Mapped[str] = mapped_column(String(16), server_default="managed_ai")
     objective: Mapped[str] = mapped_column(Text)
     instructions: Mapped[str] = mapped_column(Text, server_default="")
     language: Mapped[str] = mapped_column(String(64), server_default="")

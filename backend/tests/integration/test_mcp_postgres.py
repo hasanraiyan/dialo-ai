@@ -21,6 +21,7 @@ from app.gateway.schemas import DeviceHeartbeatRequest, DeviceRegisterRequest, D
 from app.gateway.service import (
     DeviceConnectionHub,
     authenticate_device,
+    list_pending_jobs_for_device,
     register_device,
     sync_device_readiness,
 )
@@ -267,6 +268,62 @@ async def test_mcp_oauth_and_nine_tools_postgres(
             session, hub, user_id=user.id, scopes=scopes, call_id=call_id
         )
         assert cancelled["status"] == "cancelled"
+
+        async def native_call() -> dict[str, object]:
+            return await tool_make_call(
+                session,
+                hub,
+                user_id=user.id,
+                client_id=dcr.client_id,
+                grant_id=grant_id,
+                scopes=scopes,
+                require_call_approval=True,
+                phone_number="+919876543210",
+                mode="native",
+                sim_id="sim_1",
+                idempotency_key="native_mcp_1",
+            )
+
+        with pytest.raises(ValueError, match="native call support"):
+            await native_call()
+
+        await sync_device_readiness(
+            session,
+            dev,
+            DeviceHeartbeatRequest(default_dialer=True, remote_calling_enabled=True),
+        )
+        await hub.register(dev.id, ws, native_calls=True)
+        status = await tool_get_device_status(session, user_id=user.id, scopes=scopes, hub=hub)
+        assert status["supports_native_calls"] is True
+        assert status["can_make_call"] is False
+
+        ws.reset_mock()
+        native = await native_call()
+        assert native["status"] == "awaiting_approval"
+        native_id = UUID(str(native["call_id"]))
+        command = ws.send_json.await_args.args[0]
+        assert command["type"] == "approval_required"
+        assert command["call"]["mode"] == "native"
+        assert command["call"]["sim_id"] == "sim_1"
+
+        assert not await list_pending_jobs_for_device(session, dev.id)
+        pending = await list_pending_jobs_for_device(session, dev.id, native_calls=True)
+        assert [(job.call_id, job.mode, job.requires_approval) for job in pending] == [
+            (native_id, "native", True)
+        ]
+
+        legacy_ws = AsyncMock()
+        await hub.register(dev.id, legacy_ws)
+        assert not await hub.send_command(dev.id, command, require_native=True)
+        legacy_ws.send_json.assert_not_awaited()
+
+        await hub.register(dev.id, ws, native_calls=True)
+        cancelled = await tool_cancel_call(
+            session, hub, user_id=user.id, scopes=scopes, call_id=str(native_id)
+        )
+        assert cancelled["cancelled"] is True
+        assert ws.send_json.await_args.args[0]["type"] == "cancel_call"
+        assert not await list_pending_jobs_for_device(session, dev.id, native_calls=True)
 
         # 4. Revoke token and verify rejection
         await revoke_token_or_grant(session, token=refreshed.access_token)

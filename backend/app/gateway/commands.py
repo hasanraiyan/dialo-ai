@@ -4,6 +4,7 @@ from app.gateway.models import CallJob
 def call_command(job: CallJob, *, requires_approval: bool = False) -> dict[str, object]:
     call = {
         "call_id": str(job.call_id),
+        "mode": job.mode or "managed_ai",
         "phone_number": job.phone_number,
         "objective": job.objective,
         "instructions": job.instructions,

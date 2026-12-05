@@ -66,19 +66,27 @@ class DeviceConnectionHub:
     """In-memory WebSocket connection registry for online Android devices."""
 
     def __init__(self) -> None:
+        self._native_connections: set[WebSocket] = set()
         self._connections: dict[UUID, WebSocket] = {}
         self._pending_requests: dict[UUID, dict[str, asyncio.Future[dict[str, object]]]] = {}
 
-    async def register(self, device_id: UUID, ws: WebSocket) -> None:
+    async def register(
+        self, device_id: UUID, ws: WebSocket, *, native_calls: bool = False
+    ) -> None:
         previous = self._connections.get(device_id)
         if previous is not None and previous is not ws:
             try:
                 await previous.close(code=1000)
             except Exception:
                 _logger.debug("gateway_ws_close_previous_failed", exc_info=True)
+        if previous is not None:
+            self._native_connections.discard(previous)
         self._connections[device_id] = ws
+        if native_calls:
+            self._native_connections.add(ws)
 
     def unregister(self, device_id: UUID, ws: WebSocket) -> None:
+        self._native_connections.discard(ws)
         if self._connections.get(device_id) is ws:
             self._connections.pop(device_id, None)
             pending = self._pending_requests.pop(device_id, None)
@@ -90,16 +98,22 @@ class DeviceConnectionHub:
     def is_connected(self, device_id: UUID) -> bool:
         return device_id in self._connections
 
-    async def send_command(self, device_id: UUID, message: dict[str, object]) -> bool:
+    def supports_native_calls(self, device_id: UUID) -> bool:
         ws = self._connections.get(device_id)
-        if ws is None:
+        return ws is not None and ws in self._native_connections
+
+    async def send_command(
+        self, device_id: UUID, message: dict[str, object], *, require_native: bool = False
+    ) -> bool:
+        ws = self._connections.get(device_id)
+        if ws is None or (require_native and ws not in self._native_connections):
             return False
         try:
             await ws.send_json(message)
             return True
         except Exception:
             _logger.warning("gateway_ws_send_failed", extra={"device_id": str(device_id)})
-            self._connections.pop(device_id, None)
+            self.unregister(device_id, ws)
             return False
 
     def resolve_request(
@@ -266,6 +280,7 @@ async def sync_device_readiness(
     payload: DeviceHeartbeatRequest,
     *,
     online: bool = True,
+    native_calls: bool = False,
 ) -> tuple[Device, list[PendingCallJobOut]]:
     now = _utcnow()
     device.online = online
@@ -284,7 +299,7 @@ async def sync_device_readiness(
     if payload.sims is not None:
         await _replace_sims(db, device.id, payload.sims)
 
-    pending = await list_pending_jobs_for_device(db, device.id, now=now)
+    pending = await list_pending_jobs_for_device(db, device.id, now=now, native_calls=native_calls)
     await db.commit()
     return device, pending
 
@@ -298,7 +313,11 @@ async def set_device_offline(db: AsyncSession, device_id: UUID) -> None:
 
 
 async def list_pending_jobs_for_device(
-    db: AsyncSession, device_id: UUID, *, now: datetime | None = None
+    db: AsyncSession,
+    device_id: UUID,
+    *,
+    now: datetime | None = None,
+    native_calls: bool = False,
 ) -> list[PendingCallJobOut]:
     ts = now or _utcnow()
     rows = (
@@ -320,8 +339,11 @@ async def list_pending_jobs_for_device(
             job.ended_at = ts
             job.failure_code = "expired_before_dispatch"
             continue
+        if job.mode == "native" and not native_calls:
+            continue
         out.append(
             PendingCallJobOut(
+                mode=job.mode,
                 call_id=job.call_id,
                 phone_number=job.phone_number,
                 objective=job.objective,
@@ -345,10 +367,14 @@ async def record_call_event(
     db: AsyncSession, device: Device, call_id: UUID, payload: CallEventIn
 ) -> CallJob | None:
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == call_id, CallJob.device_id == device.id)
+        select(CallJob)
+        .where(CallJob.call_id == call_id, CallJob.device_id == device.id)
+        .with_for_update()
     )
     if job is None:
         return None
+    if job.mode == "native" and job.status in {"cancelled", "expired"}:
+        return job
     now = _utcnow()
     db.add(
         CallEvent(

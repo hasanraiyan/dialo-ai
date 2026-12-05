@@ -84,7 +84,7 @@ async def enforce_daily_quota(db: AsyncSession, user_id: UUID, now: datetime) ->
 
 
 async def _replay_call(
-    db: AsyncSession, user_id: UUID, idempotency_key: str | None
+    db: AsyncSession, user_id: UUID, idempotency_key: str | None, mode: str
 ) -> dict[str, object] | None:
     if not idempotency_key:
         return None
@@ -96,6 +96,8 @@ async def _replay_call(
     )
     if existing is None:
         return None
+    if existing.mode != mode:
+        raise ValueError("The idempotency key was already used for a different call mode.")
     return {
         "call_id": str(existing.call_id),
         "status": existing.status,
@@ -116,7 +118,8 @@ async def create_call(
     scopes: set[str],
     require_call_approval: bool,
     phone_number: str,
-    objective: str,
+    objective: str = "",
+    mode: str = "managed_ai",
     instructions: str = "",
     language: str = "",
     max_duration_seconds: int = 180,
@@ -127,19 +130,38 @@ async def create_call(
 ) -> dict[str, object]:
     require_scope(scopes, "calls:write")
     clean_number = validate_phone_number(phone_number)
-    if not objective.strip():
+    if mode not in {"managed_ai", "native"}:
+        raise ValueError("Unsupported call mode.")
+    if mode == "native" and re.fullmatch(r"\+?[0-9]{4,15}", clean_number) is None:
+        raise ValueError("Invalid phone number format for native calls.")
+    if mode == "managed_ai" and not objective.strip():
         raise ValueError("objective is required.")
     busy_policy = "queue" if if_busy == "queue" else "reject"
     duration = clamp_duration(max_duration_seconds)
     now = utcnow()
 
-    existing = await _replay_call(db, user_id, idempotency_key)
+    existing = await _replay_call(db, user_id, idempotency_key, mode)
     if existing is not None:
         return existing
 
     await enforce_daily_quota(db, user_id, now)
     dev, default_sim_id = await resolve_device(db, user_id, device_id)
     resolved_sim = sim_id or default_sim_id
+    if mode == "native":
+        if not hub.supports_native_calls(dev.id):
+            raise ValueError("An Android device connected with native call support is required.")
+        if not dev.default_dialer or not dev.remote_calling_enabled:
+            raise ValueError("The device must be the default dialer with remote calling enabled.")
+        if (
+            sim_id
+            and await db.scalar(
+                select(DeviceSim.sim_id).where(
+                    DeviceSim.device_id == dev.id, DeviceSim.sim_id == sim_id
+                )
+            )
+            is None
+        ):
+            raise ValueError("The selected SIM is unavailable on this device.")
 
     if require_call_approval:
         initial_status = "awaiting_approval"
@@ -161,6 +183,7 @@ async def create_call(
         client_id=client_id,
         grant_id=grant_id,
         phone_number=clean_number,
+        mode=mode,
         objective=objective.strip(),
         instructions=instructions.strip(),
         language=language.strip(),
@@ -192,14 +215,18 @@ async def create_call(
         # after rolling back the savepoint, leaving the outer transaction usable.
         if getattr(error.orig, "sqlstate", None) != "23505":
             raise
-        existing = await _replay_call(db, user_id, idempotency_key)
+        existing = await _replay_call(db, user_id, idempotency_key, mode)
         if existing is None:
             raise
         return existing
     await db.commit()
 
     if initial_status in {"accepted", "awaiting_approval"} and hub.is_connected(dev.id):
-        await hub.send_command(dev.id, call_command(job, requires_approval=require_call_approval))
+        await hub.send_command(
+            dev.id,
+            call_command(job, requires_approval=require_call_approval),
+            require_native=mode == "native",
+        )
 
     return {
         "call_id": str(job.call_id),
@@ -248,7 +275,9 @@ async def cancel_call(
 ) -> dict[str, object]:
     require_scope(scopes, "calls:write")
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        select(CallJob)
+        .where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
+        .with_for_update()
     )
     if job is None:
         raise ValueError("Call not found.")
@@ -258,15 +287,17 @@ async def cancel_call(
         return {"call_id": str(job.call_id), "status": job.status, "cancelled": False}
 
     now = utcnow()
-    if job.status in {"dialing", "ringing", "in_progress"} and hub.is_connected(job.device_id):
-        await hub.send_command(
-            job.device_id,
-            {"type": "cancel_call", "call_id": str(job.call_id), "reason": reason},
-        )
+    should_notify = job.mode == "native" or job.status in {"dialing", "ringing", "in_progress"}
     job.status = "cancelled"
     job.ended_at = now
     job.ended_by = "cancelled"
     job.failure_code = "cancelled"
     job.failure_message = reason
     await db.commit()
+    if should_notify:
+        await hub.send_command(
+            job.device_id,
+            {"type": "cancel_call", "call_id": str(job.call_id), "reason": reason},
+            require_native=job.mode == "native",
+        )
     return {"call_id": str(job.call_id), "status": "cancelled", "cancelled": True}

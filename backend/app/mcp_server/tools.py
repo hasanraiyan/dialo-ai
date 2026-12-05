@@ -42,14 +42,21 @@ async def tool_list_devices(
 
 
 async def tool_get_device_status(
-    db: AsyncSession, *, user_id: UUID, scopes: set[str], device_id: str | None = None
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    scopes: set[str],
+    device_id: str | None = None,
+    hub: DeviceConnectionHub | None = None,
 ) -> dict[str, object]:
     require_scope(scopes, "devices:read")
     dev, _ = await resolve_device(db, user_id, device_id)
     status = await gw_get_device_status(db, user_id, dev.id)
     if status is None:
         raise ValueError("Device not found.")
-    return status.model_dump(mode="json")
+    result = status.model_dump(mode="json")
+    result["supports_native_calls"] = hub is not None and hub.supports_native_calls(dev.id)
+    return result
 
 
 async def tool_schedule_call(

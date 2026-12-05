@@ -313,6 +313,7 @@ object DeviceConnection {
         val req = Request.Builder()
             .url(wsUrl)
             .header("x-device-token", deviceToken)
+            .header("x-dialo-call-modes", "native")
             .build()
 
         val done = CompletableDeferred<Unit>()

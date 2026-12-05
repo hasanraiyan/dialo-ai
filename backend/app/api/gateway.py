@@ -195,7 +195,8 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
         ws.app.state.gateway_hub = hub
 
     await ws.accept()
-    await hub.register(device.id, ws)
+    native_calls = ws.headers.get("x-dialo-call-modes") == "native"
+    await hub.register(device.id, ws, native_calls=native_calls)
     try:
         while True:
             msg = await ws.receive_json()
@@ -210,7 +211,9 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
                     hb = DeviceHeartbeatRequest.model_validate(raw_data)
                     async with database.sessions() as db:
                         merged = await db.merge(device)
-                        _, pending = await sync_device_readiness(db, merged, hb, online=True)
+                        _, pending = await sync_device_readiness(
+                            db, merged, hb, online=True, native_calls=native_calls
+                        )
                     if pending:
                         await ws.send_json(
                             {

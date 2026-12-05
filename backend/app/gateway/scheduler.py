@@ -144,7 +144,9 @@ async def run_scheduler_tick(
     # Push newly due jobs to online WebSocket devices after commit
     for job, device in to_push:
         if hub.is_connected(device.id):
-            await hub.send_command(device.id, call_command(job))
+            await hub.send_command(
+                device.id, call_command(job), require_native=job.mode == "native"
+            )
 
     return stats
 

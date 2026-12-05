@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from typing import Literal
 from uuid import UUID
 
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -64,18 +65,18 @@ def create_mcp_server(
         async with get_database().sessions() as db:
             return await tool_list_devices(db, user_id=user_id, scopes=scopes)
 
-    @mcp.tool(description="Check whether a phone is online and ready to place an AI call.")
+    @mcp.tool(description="Check phone readiness and native call support.")
     async def get_device_status(device_id: str | None = None) -> dict[str, object]:
         user_id, _, _, scopes, _ = _auth_context()
         async with get_database().sessions() as db:
             return await tool_get_device_status(
-                db, user_id=user_id, scopes=scopes, device_id=device_id
+                db, user_id=user_id, scopes=scopes, device_id=device_id, hub=hub
             )
 
-    @mcp.tool(description="Initiate an asynchronous AI-powered phone call via the user's phone.")
+    @mcp.tool(description="Initiate a managed AI or native cellular call via the user's phone.")
     async def make_call(
         phone_number: str,
-        objective: str,
+        objective: str = "",
         instructions: str = "",
         language: str = "",
         max_duration_seconds: int = 180,
@@ -83,6 +84,7 @@ def create_mcp_server(
         device_id: str | None = None,
         sim_id: str | None = None,
         idempotency_key: str | None = None,
+        mode: Literal["managed_ai", "native"] = "managed_ai",
     ) -> dict[str, object]:
         user_id, client_id, grant_id, scopes, require_approval = _auth_context()
         async with get_database().sessions() as db:
@@ -96,6 +98,7 @@ def create_mcp_server(
                 require_call_approval=require_approval,
                 phone_number=phone_number,
                 objective=objective,
+                mode=mode,
                 instructions=instructions,
                 language=language,
                 max_duration_seconds=max_duration_seconds,
