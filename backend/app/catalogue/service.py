@@ -145,6 +145,7 @@ class Catalogue:
         self.http = http
         self.secrets = secrets
         self.settings = settings
+        self._ensured_roles: set[str] = set()
 
     def _role_bundle(
         self, role: ModelRoleConfig
@@ -211,6 +212,8 @@ class Catalogue:
     async def ensure_role_in_db(
         self, db: AsyncSession, model: Model, provider: Provider, price: PricingVersion
     ) -> None:
+        if model.id in self._ensured_roles:
+            return
         if await db.get(Provider, provider.id) is None:
             db.add(
                 Provider(
@@ -224,6 +227,7 @@ class Catalogue:
                 )
             )
             await db.flush()
+        self._ensured_roles.add(model.id)
         if await db.get(Model, model.id) is None:
             db.add(
                 Model(
@@ -238,6 +242,7 @@ class Catalogue:
                 )
             )
             await db.flush()
+        self._ensured_roles.add(model.id)
         if await db.get(PricingVersion, price.id) is None:
             db.add(
                 PricingVersion(
@@ -249,6 +254,7 @@ class Catalogue:
                 )
             )
             await db.flush()
+        self._ensured_roles.add(model.id)
 
     def adapter(self, provider: Provider) -> Adapter:
         if provider.base_url is None:

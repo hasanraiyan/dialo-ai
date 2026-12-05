@@ -189,7 +189,6 @@ class Flight:
         success = False
         provider_context = provider_request_id_context.set(None)
         try:
-            await self.check()
             deadline = await self.credits.start(
                 self.user_id, self.id, self.required, preview=self.preview
             )

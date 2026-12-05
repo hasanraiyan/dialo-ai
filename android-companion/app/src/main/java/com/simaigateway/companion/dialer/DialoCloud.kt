@@ -8,11 +8,15 @@ import androidx.credentials.GetCredentialRequest
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.simaigateway.companion.BuildConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,11 +34,19 @@ internal object DialoCloud {
     internal val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     private val json = "application/json".toMediaType()
+    private const val CACHE_TTL_MS = 5 * 60_000L
     private val lock = Mutex()
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var cached: Access? = null
+    @Volatile private var cachedConfig: CachedConfig? = null
+    @Volatile private var configRefreshInFlight = false
+    @Volatile private var cachedPreferences: CachedPreferences? = null
+    @Volatile private var prefsRefreshInFlight = false
     val revision = mutableStateOf(0)
 
     private data class Access(val id: String, val token: String, val expires: Long)
+    private data class CachedConfig(val origin: HttpUrl, val config: DialoCloudConfig, val fetchedAtMs: Long)
+    private data class CachedPreferences(val prefs: JSONObject, val fetchedAtMs: Long)
     data class Model(val id: String, val name: String, val capabilities: Set<String>)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("dialo_cloud_settings", Context.MODE_PRIVATE)
@@ -73,6 +85,8 @@ internal object DialoCloud {
 
     private fun clear(ctx: Context) {
         cached = null
+        cachedConfig = null
+        cachedPreferences = null
         SecretStore.remove(ctx, SESSION)
         prefs(ctx).edit().remove("session").apply()
         revision.value++
@@ -85,6 +99,7 @@ internal object DialoCloud {
         SecretStore.put(ctx, SESSION, response.getString("refresh_token"), durable = true)
         prefs(ctx).edit().putString("session", id).apply()
         cached = access
+        cachedPreferences = null
         revision.value++
         return access
     }
@@ -145,7 +160,7 @@ internal object DialoCloud {
 
     suspend fun account(ctx: Context, path: String, method: String = "GET", body: JSONObject? = null): String {
         val access = access(ctx)
-        return try {
+        val response = try {
             request(path, method, body, access.token)
         } catch (error: CloudHttpError) {
             if (error.status != 401) throw error
@@ -153,6 +168,12 @@ internal object DialoCloud {
             val renewed = access(ctx, PREFIX + access.id)
             request(path, method, body, renewed.token)
         }
+        if (path == "/preferences") {
+            runCatching { JSONObject(response) }.getOrNull()?.let {
+                cachedPreferences = CachedPreferences(it, SystemClock.elapsedRealtime())
+            }
+        }
+        return response
     }
 
     suspend fun logout(ctx: Context) {
@@ -174,8 +195,54 @@ internal object DialoCloud {
         }
     }
 
-    suspend fun preferences(session: DialoCloudSession) =
-        JSONObject(request("/preferences", token = session.accessToken))
+    fun cachedConfig(origin: HttpUrl): DialoCloudConfig? =
+        cachedConfig?.takeIf { it.origin == origin }?.config
+
+    fun refreshConfigIfNeeded(session: DialoCloudSession) {
+        val entry = cachedConfig
+        val fresh = entry != null && entry.origin == session.origin &&
+            SystemClock.elapsedRealtime() - entry.fetchedAtMs < CACHE_TTL_MS
+        if (fresh || configRefreshInFlight) return
+        configRefreshInFlight = true
+        backgroundScope.launch {
+            try {
+                val request = Request.Builder().url(session.origin.resolve("/api/v1/config")!!)
+                    .header("Authorization", "Bearer ${session.accessToken}").build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val body = response.body?.source() ?: return@use
+                    if (body.request(8193L)) return@use
+                    val config = DialoCloudConfig.decode(body.readUtf8())
+                    cachedConfig = CachedConfig(session.origin, config, SystemClock.elapsedRealtime())
+                }
+            } catch (_: Throwable) {
+            } finally {
+                configRefreshInFlight = false
+            }
+        }
+    }
+
+    fun cachedPreferences(): JSONObject? = cachedPreferences?.prefs
+
+    fun refreshPreferencesIfNeeded(session: DialoCloudSession) {
+        val entry = cachedPreferences
+        val fresh = entry != null && SystemClock.elapsedRealtime() - entry.fetchedAtMs < CACHE_TTL_MS
+        if (fresh || prefsRefreshInFlight) return
+        prefsRefreshInFlight = true
+        backgroundScope.launch {
+            try {
+                preferences(session)
+            } catch (_: Throwable) {
+            } finally {
+                prefsRefreshInFlight = false
+            }
+        }
+    }
+
+    suspend fun preferences(session: DialoCloudSession): JSONObject =
+        JSONObject(request("/preferences", token = session.accessToken)).also {
+            cachedPreferences = CachedPreferences(it, SystemClock.elapsedRealtime())
+        }
 
     suspend fun trace(session: DialoCloudSession, span: JSONObject) {
         request("/traces/ingest", "POST", JSONObject().put("spans", JSONArray().put(span)), session.accessToken)

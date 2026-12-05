@@ -175,7 +175,6 @@ class LiveSession:
     async def run(self) -> None:
         tasks: tuple[asyncio.Task[None], ...] = ()
         try:
-            await self.check()
             deadline = await self.credits.start(self.user_id, self.id)
             self.started = True
             _LOG.info("live_started", extra={"inference_id": str(self.id)})

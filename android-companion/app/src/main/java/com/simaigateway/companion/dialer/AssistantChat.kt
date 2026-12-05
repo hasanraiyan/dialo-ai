@@ -127,27 +127,12 @@ object ChatClient {
         traceId: String? = null,
         spanId: String? = null,
     ): Result<ModelOutput> {
-        val request = Request.Builder().url(session.origin.resolve("/api/v1/config")!!)
-            .header("Authorization", "Bearer ${session.accessToken}").build()
-        val call = cloudHttp.newCall(request)
-        if (!AiPower.track(call, call::cancel)) return Result.failure(IOException(AiPower.OFF_MESSAGE))
         try {
-            onRequest(call)
-            call.execute().use { response ->
-                if (!response.isSuccessful) {
-                    val message = if (response.code == 401) "Sign in to Dialo and try again."
-                    else "Dialo Cloud configuration is unavailable."
-                    throw IOException(message)
-                }
-                val body = response.body?.source() ?: throw IOException("Dialo Cloud returned no configuration.")
-                if (body.request(8193L)) throw IOException("Dialo Cloud returned invalid runtime configuration.")
-                DialoCloudConfig.decode(body.readUtf8()).requireEnabled(CloudFeature.CHAT)
-            }
+            DialoCloud.cachedConfig(session.origin)?.requireEnabled(CloudFeature.CHAT)
         } catch (error: IOException) {
             return Result.failure(error)
-        } finally {
-            AiPower.release(call)
         }
+        DialoCloud.refreshConfigIfNeeded(session)
         val endpoint = session.origin.resolve("/v1")!!.toString()
         val provider = AiProvider("dialo-cloud", "Dialo Cloud", ProviderKind.COMPATIBLE, endpoint)
         return streamTurn(provider, session.accessToken, model, system, turns, tools,
@@ -960,7 +945,8 @@ object AssistantChat {
                         }
                         if (managed) {
                             val session = DialoCloud.session(ctx, selection)
-                            val preferences = cloudOptional { DialoCloud.preferences(session) }
+                            val preferences = DialoCloud.cachedPreferences()
+                            DialoCloud.refreshPreferencesIfNeeded(session)
                             val spanId = if (preferences?.optBoolean("metadata_tracing_enabled") == true) id() else null
                             val started = java.time.Instant.now().toString()
                             if (stopRequested) return@withContext Result.failure(IOException("Request cancelled."))
@@ -1015,7 +1001,8 @@ object AssistantChat {
                             scope.launch {
                                 cloudOptional {
                                     val session = DialoCloud.session(ctx, selection)
-                                    if (DialoCloud.preferences(session).optBoolean("history_enabled")) {
+                                    val prefs = DialoCloud.cachedPreferences() ?: DialoCloud.preferences(session)
+                                    if (prefs.optBoolean("history_enabled")) {
                                         DialoCloud.saveExchange(session, user.text, output.text)
                                     }
                                 }
