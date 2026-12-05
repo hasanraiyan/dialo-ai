@@ -6,13 +6,14 @@ Follow these steps to install Dialo on your Android phone, grant permissions, st
 
 ## Step 1: Download & Install the App
 
-1. Download the APK from the release link:
-   > **Download APK:** `[INSERT_APK_DOWNLOAD_URL_HERE]`
+1. Download `dialo-release.apk` from the GitHub Release:
+   > **Download APK:** https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.0/dialo-release.apk
+   *(Release page: https://github.com/hasanraiyan/dialo-ai/releases/tag/v0.1.0)*
 2. Open the downloaded `.apk` file on your Android phone (from your browser's Downloads or the Files app).
 3. If Android prompts **"For your security, your phone currently isn't allowed to install unknown apps from this source"**, tap **Settings** → enable **Allow from this source** → go back and tap **Install**.
 4. *(Optional, via PC & ADB)*:
    ```powershell
-   adb install -r app-debug.apk
+   adb install -r dialo-release.apk
    ```
 
 ---
