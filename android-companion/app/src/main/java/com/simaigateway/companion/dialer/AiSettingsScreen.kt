@@ -531,6 +531,10 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
         if (role == ModelRole.EMBEDDING) {
             CallRecords.init(ctx)
             com.simaigateway.companion.dialer.search.CallSearchIndex.backfillAsync(ctx, CallRecords.list)
+            com.simaigateway.companion.dialer.search.LibrarySearchIndex.syncAsync(
+                ctx,
+                com.simaigateway.companion.dialer.filesystem.VirtualFileSystem.getInstance(ctx),
+            )
         }
     }
 

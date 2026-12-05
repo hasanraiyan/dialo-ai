@@ -342,6 +342,7 @@ class CallSearchIndex(private val storage: CallIndexStorage? = null) {
         records: List<CallRecord>,
         embedder: EmbeddingProvider? = null,
         limit: Int = 20,
+        minSemanticScore: Float = 0.55f,
     ): List<CallSearchHit> {
         ensureLoaded()
         val clean = query.trim()
@@ -376,7 +377,7 @@ class CallSearchIndex(private val storage: CallIndexStorage? = null) {
             for (item in snapshot) {
                 val rec = recordMap[item.chunk.callId] ?: continue
                 val sim = cosineSimilarity(queryVec, item.vector)
-                if (sim <= 0.15f) continue
+                if (sim < minSemanticScore) continue
                 val existing = bestPerCall[rec.id]
                 if (existing == null || sim > existing.score) {
                     bestPerCall[rec.id] = CallSearchHit(

@@ -107,7 +107,7 @@ class ToolSupportTest {
                 "set_alarm", "set_timer", "show_alarms",
                 "search_location", "start_navigation",
                 "get_device_status", "open_settings",
-                "search_call_history",
+                "search_call_history", "search_library", "list_library_docs", "get_doc_outline",
             )
         val actual = reg.enabledTools(ToolRuntime.VOICE).map { it.definition.nativeName }.toSet()
         assertEquals(expected, actual)

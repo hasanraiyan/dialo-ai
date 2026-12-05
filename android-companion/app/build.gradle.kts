@@ -96,6 +96,7 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Google Sign-In via Android Credential Manager
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")

@@ -195,6 +195,158 @@ object DefaultToolRegistry {
             )
         )
 
+        // search_library
+        registry.registerTool(
+            RegisteredTool(
+                definition = ToolDefinition(
+                    qualifiedId = "$gid.search_library",
+                    nativeName = "search_library",
+                    groupId = gid,
+                    description = "Semantic and keyword RAG search across long Library documents (PDF, Word, Markdown, text). " +
+                        "Use it to find relevant sections by meaning or exact terms before calling read_file on specific line ranges.",
+                    args = listOf(
+                        ArgSchema("query", "string", "Natural language question or keyword to search for.", required = true, maxLength = 256),
+                        ArgSchema("file_id", "string", "Optional file_id, path, or filename to search inside a single document.", maxLength = 256),
+                        ArgSchema("path_prefix", "string", "Optional /library/text/... path prefix to restrict search.", maxLength = 256),
+                        ArgSchema("limit", "integer", "Maximum matching chunks to return (1-20).", minimum = 1, maximum = 20),
+                    ),
+                    aliases = listOf("search_library", "search_documents", "rag_search"),
+                    keywords = listOf("pdf", "word", "docx", "document search", "rag", "library search"),
+                    supportedRuntimes = ToolRuntime.BOTH,
+                    policy = ToolExecutionPolicy(riskLevel = RiskLevel.READ_ONLY, requiresUnlockedDevice = true),
+                ),
+                availability = vfsAvailability,
+                handler = { args ->
+                    if (context == null || vfs == null) {
+                        JSONObject().put("error", "Library VFS unavailable")
+                    } else {
+                        val query = args.optString("query")
+                        val fileId = args.optString("file_id").takeIf { it.isNotBlank() }
+                        val pathPrefix = args.optString("path_prefix").takeIf { it.isNotBlank() }
+                        val limit = args.optInt("limit", 8).coerceIn(1, 20)
+                        val embedder = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(context)
+                        val index = com.simaigateway.companion.dialer.search.LibrarySearchIndex.shared(context)
+                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(vfs)
+                        val hits = index.search(
+                            query = query,
+                            documents = docs,
+                            embedder = embedder,
+                            pathPrefix = pathPrefix,
+                            fileId = fileId,
+                            limit = limit,
+                        )
+                        val arr = org.json.JSONArray()
+                        hits.forEach { hit ->
+                            arr.put(
+                                JSONObject()
+                                    .put("path", hit.path)
+                                    .put("heading", hit.heading)
+                                    .put("start_line", hit.startLine)
+                                    .put("end_line", hit.endLine)
+                                    .put("excerpt", hit.excerpt)
+                                    .put("score", hit.score.toDouble())
+                                    .put("semantic", hit.semantic)
+                            )
+                        }
+                        JSONObject()
+                            .put("matches", arr)
+                            .put("embedding_configured", embedder != null)
+                            .put("indexed_files", index.indexedFileCount())
+                    }
+                },
+            )
+        )
+
+        // list_library_docs
+        registry.registerTool(
+            RegisteredTool(
+                definition = ToolDefinition(
+                    qualifiedId = "$gid.list_library_docs",
+                    nativeName = "list_library_docs",
+                    groupId = gid,
+                    description = "List imported Library documents (PDFs, Word docs, text files) with file_id, path, size, and RAG index status.",
+                    args = emptyList(),
+                    aliases = listOf("list_library_docs", "list_documents"),
+                    keywords = listOf("library", "documents", "pdf", "word", "files"),
+                    supportedRuntimes = ToolRuntime.BOTH,
+                    policy = ToolExecutionPolicy(riskLevel = RiskLevel.READ_ONLY, requiresUnlockedDevice = true),
+                ),
+                availability = vfsAvailability,
+                handler = {
+                    if (context == null || vfs == null) {
+                        JSONObject().put("error", "Library VFS unavailable")
+                    } else {
+                        val actor = com.simaigateway.companion.dialer.filesystem.VfsContext(isUiActor = true)
+                        val index = com.simaigateway.companion.dialer.search.LibrarySearchIndex.shared(context)
+                        val files = vfs.listLibraryFiles(actor).filter { !it.path.startsWith("/library/images/") }
+                        val arr = org.json.JSONArray()
+                        files.forEach { entry ->
+                            arr.put(
+                                JSONObject()
+                                    .put("file_id", entry.fileId.value)
+                                    .put("path", entry.path)
+                                    .put("name", entry.path.substringAfterLast('/'))
+                                    .put("size_bytes", entry.sizeBytes)
+                                    .put("revision", entry.revision.value)
+                                    .put("indexed", index.isIndexed(entry.path, entry.revision.value))
+                            )
+                        }
+                        JSONObject().put("documents", arr)
+                    }
+                },
+            )
+        )
+
+        // get_doc_outline
+        registry.registerTool(
+            RegisteredTool(
+                definition = ToolDefinition(
+                    qualifiedId = "$gid.get_doc_outline",
+                    nativeName = "get_doc_outline",
+                    groupId = gid,
+                    description = "Return the section headings and line ranges of a long Library document by file_id, path, or filename.",
+                    args = listOf(
+                        ArgSchema("doc", "string", "Document file_id, path, or filename.", required = true, maxLength = 256),
+                    ),
+                    aliases = listOf("get_doc_outline", "doc_outline", "document_toc"),
+                    keywords = listOf("outline", "headings", "table of contents", "sections"),
+                    supportedRuntimes = ToolRuntime.BOTH,
+                    policy = ToolExecutionPolicy(riskLevel = RiskLevel.READ_ONLY, requiresUnlockedDevice = true),
+                ),
+                availability = vfsAvailability,
+                handler = { args ->
+                    if (context == null || vfs == null) {
+                        JSONObject().put("error", "Library VFS unavailable")
+                    } else {
+                        val target = args.optString("doc").trim()
+                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(vfs)
+                        val doc = docs.firstOrNull {
+                            it.fileId == target || it.path == target || it.path.substringAfterLast('/') == target
+                        }
+                        if (doc == null) {
+                            JSONObject().put("error", "Document not found: $target")
+                        } else {
+                            val outline = com.simaigateway.companion.dialer.search.extractDocumentOutline(doc)
+                            val arr = org.json.JSONArray()
+                            outline.forEach { entry ->
+                                arr.put(
+                                    JSONObject()
+                                        .put("level", entry.level)
+                                        .put("heading", entry.heading)
+                                        .put("start_line", entry.startLine)
+                                        .put("end_line", entry.endLine)
+                                )
+                            }
+                            JSONObject()
+                                .put("file_id", doc.fileId)
+                                .put("path", doc.path)
+                                .put("outline", arr)
+                        }
+                    }
+                },
+            )
+        )
+
         // read_file
         registry.registerTool(
             RegisteredTool(

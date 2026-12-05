@@ -147,11 +147,39 @@ internal suspend fun importLibraryItemFromUri(
         val dot = resolvedName.lastIndexOf('.')
         val base = if (dot > 0) resolvedName.substring(0, dot) else resolvedName
         val ext = if (dot > 0) resolvedName.substring(dot + 1) else ""
-        importWithUniqueName(base, ext) { candidate ->
-            vfs.importLibraryText(importActor, candidate) {
-                resolver.openInputStream(uri) ?: throw IOException("Unable to open selection.")
+        val isPdf = mime.equals("application/pdf", ignoreCase = true) || ext.equals("pdf", ignoreCase = true)
+        val isDocx = mime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ignoreCase = true) ||
+            ext.equals("docx", ignoreCase = true)
+        when {
+            isPdf -> {
+                val extracted = resolver.openInputStream(uri)?.use {
+                    com.simaigateway.companion.dialer.search.DocumentExtractor.extractPdf(context, it)
+                } ?: throw IOException("Unable to open PDF.")
+                val bytes = extracted.toByteArray(Charsets.UTF_8)
+                importWithUniqueName(base, "txt") { candidate ->
+                    vfs.importLibraryText(importActor, candidate) { bytes.inputStream() }
+                }
+            }
+            isDocx -> {
+                val extracted = resolver.openInputStream(uri)?.use {
+                    com.simaigateway.companion.dialer.search.DocumentExtractor.extractDocx(it)
+                } ?: throw IOException("Unable to open Word document.")
+                val bytes = extracted.toByteArray(Charsets.UTF_8)
+                importWithUniqueName(base, "txt") { candidate ->
+                    vfs.importLibraryText(importActor, candidate) { bytes.inputStream() }
+                }
+            }
+            else -> {
+                importWithUniqueName(base, ext) { candidate ->
+                    vfs.importLibraryText(importActor, candidate) {
+                        resolver.openInputStream(uri) ?: throw IOException("Unable to open selection.")
+                    }
+                }
             }
         }
+    }
+    if (!isImage) {
+        com.simaigateway.companion.dialer.search.LibrarySearchIndex.syncAsync(context, vfs)
     }
     ImportedLibraryItem(
         entry = entry,
@@ -328,9 +356,12 @@ internal fun LibraryScreen(
                     "image/webp",
                     "image/svg+xml",
                     "text/*",
+                    "application/pdf",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "application/json",
                     "application/xml",
                     "application/javascript",
+                    "application/octet-stream",
                 )
             )
         }
@@ -1009,7 +1040,7 @@ private fun LibraryEmptyCard(isFilesTab: Boolean, allowImport: Boolean) {
             )
             if (isFilesTab) {
                 Text(
-                    "Import text, JSON, XML, or script files.",
+                    "Import text, PDF, Word (.docx), JSON, XML, or script files.",
                     color = colors.subtext,
                     fontSize = 13.sp,
                 )
