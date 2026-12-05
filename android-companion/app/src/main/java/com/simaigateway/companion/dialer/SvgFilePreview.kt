@@ -1,9 +1,9 @@
 package com.simaigateway.companion.dialer
 
-import android.graphics.Color
 import android.util.Base64
 import android.util.Xml
 import android.webkit.WebView
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.xmlpull.v1.XmlPullParser
@@ -20,16 +21,17 @@ import java.io.StringReader
 
 @Composable
 internal fun SvgFilePreview(source: String) {
+    val background = LocalDialerColors.current.bg
     val encoded = remember(source) { Base64.encodeToString(source.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) }
     val aspectRatio = remember(source) { svgAspectRatio(source) }
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         val width = minOf(maxWidth, 460.dp * aspectRatio)
         val height = width / aspectRatio
         AndroidView(
-            modifier = Modifier.size(width, height).clip(RoundedCornerShape(12.dp)),
+            modifier = Modifier.size(width, height).clip(RoundedCornerShape(12.dp)).background(background),
             factory = { context ->
                 WebView(context).apply {
-                    setBackgroundColor(Color.TRANSPARENT)
+                    setBackgroundColor(background.toArgb())
                     settings.apply {
                         allowFileAccess = false
                         allowContentAccess = false
@@ -42,6 +44,7 @@ internal fun SvgFilePreview(source: String) {
             },
             onRelease = { it.destroy() },
             update = { view ->
+                view.setBackgroundColor(background.toArgb())
                 if (view.tag != encoded) {
                     view.tag = encoded
                     view.loadDataWithBaseURL(
@@ -50,8 +53,8 @@ internal fun SvgFilePreview(source: String) {
                         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
                         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
                         <style>
-                        html,body { margin:0; height:100%; }
-                        img { display:block; width:100%; height:100%; object-fit:contain; }
+                        html,body { margin:0; overflow:hidden; }
+                        img { display:block; width:100%; height:auto; aspect-ratio:$aspectRatio; object-fit:contain; }
                         </style>
                         <img src="data:image/svg+xml;base64,$encoded" alt="SVG preview unavailable">
                         """.trimIndent(),
@@ -64,7 +67,6 @@ internal fun SvgFilePreview(source: String) {
         )
     }
 }
-
 
 private val svgLength = Regex("""([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(px)?""")
 private val viewBoxSeparator = Regex("""[\s,]+""")
