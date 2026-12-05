@@ -434,6 +434,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                                     "image/jpeg",
                                     "image/png",
                                     "image/webp",
+                                    "image/svg+xml",
                                     "text/*",
                                     "application/json",
                                     "application/xml",
@@ -1479,8 +1480,11 @@ private fun PresentedFileSheet(
                 }
                 imageEntry != null -> {
                     val entry = checkNotNull(imageEntry)
-                    PageHeader(entry.path.substringAfterLast('/'), onDismiss)
-                    LibraryImagePreview(vfs, VfsContext(isUiActor = true), entry)
+                    val actor = VfsContext(isUiActor = true)
+                    PageHeader(entry.path.substringAfterLast('/'), onDismiss) {
+                        LibraryImageMenu(vfs, actor, entry)
+                    }
+                    LibraryImagePreview(vfs, actor, entry)
                 }
                 else -> {
                     val isProfile = currentPath == VfsPath.PROFILE_PATH

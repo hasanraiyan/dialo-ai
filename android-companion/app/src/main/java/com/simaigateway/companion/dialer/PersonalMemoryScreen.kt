@@ -729,11 +729,15 @@ private fun MemorySheet(
 internal fun MemoryFileMenu(
     filename: String,
     enabled: Boolean,
-    canDelete: Boolean,
+    canDelete: Boolean = false,
     canEdit: Boolean = true,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     onMove: (() -> Unit)? = null,
+    copyLabel: String = "Copy",
+    onCopy: (() -> Unit)? = null,
+    viewLabel: String = "Show source",
+    onSwitchView: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = LocalDialerColors.current
@@ -751,7 +755,16 @@ internal fun MemoryFileMenu(
             border = BorderStroke(1.dp, colors.divider),
         ) {
             val itemColors = MenuDefaults.itemColors(textColor = colors.text)
-            if (canEdit) {
+            listOf(copyLabel to onCopy, viewLabel to onSwitchView).forEach { (label, action) ->
+                if (action != null) {
+                    DropdownMenuItem(
+                        text = { Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+                        colors = itemColors,
+                        onClick = { expanded = false; action() },
+                    )
+                }
+            }
+            if (canEdit && onEdit != null) {
                 DropdownMenuItem(
                     text = { Text("Edit", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
                     colors = itemColors,
@@ -771,15 +784,17 @@ internal fun MemoryFileMenu(
                     },
                 )
             }
-            DropdownMenuItem(
-                text = { Text("Delete file", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
-                colors = MenuDefaults.itemColors(textColor = colors.red),
-                enabled = canDelete,
-                onClick = {
-                    expanded = false
-                    onDelete()
-                },
-            )
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = { Text("Delete file", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+                    colors = MenuDefaults.itemColors(textColor = colors.red),
+                    enabled = canDelete,
+                    onClick = {
+                        expanded = false
+                        onDelete()
+                    },
+                )
+            }
         }
     }
 }

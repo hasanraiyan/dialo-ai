@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_LOADED_LARGE_PAGES = 16
+private const val SVG_PREVIEW_MAX_BYTES = 256 * 1024
 
 private sealed interface VfsDocumentState {
     data object Loading : VfsDocumentState
@@ -103,6 +103,8 @@ internal fun MemoryDocumentScreen(
     val filename = path.substringAfterLast('/')
     val markdown = !path.startsWith("/library/") && filename.endsWith(".md")
     val isProfile = path == VfsPath.PROFILE_PATH
+    val isSvg = filename.endsWith(".svg", ignoreCase = true)
+    var showSvgSource by remember(path) { mutableStateOf(false) }
 
     var docState by remember(path) { mutableStateOf<VfsDocumentState>(VfsDocumentState.Loading) }
 
@@ -119,7 +121,8 @@ internal fun MemoryDocumentScreen(
                     maxBytes = VfsQuotas.READ_PAGE_MAX_BYTES,
                 )
                 val entry = first.entry
-                if (entry.sizeBytes <= VfsQuotas.WRITE_CHUNK_MAX_BYTES) {
+                val previewLimit = if (isSvg) SVG_PREVIEW_MAX_BYTES else VfsQuotas.WRITE_CHUNK_MAX_BYTES
+                if (entry.sizeBytes <= previewLimit) {
                     val builder = StringBuilder(first.page.content)
                     var page = first.page
                     var guard = 0
@@ -175,7 +178,7 @@ internal fun MemoryDocumentScreen(
     }
     val smallContent = (loadedState as? VfsDocumentState.SmallFile)?.content
     val isLarge = loadedState is VfsDocumentState.LargeFile
-    val canEdit = !entry.readOnly && !isLarge
+    val canEdit = !entry.readOnly && !isLarge && entry.sizeBytes <= VfsQuotas.WRITE_CHUNK_MAX_BYTES
     val effectiveEditing = editing && canEdit
     val canDelete = !entry.readOnly && (!isProfile || !smallContent.isNullOrEmpty())
 
@@ -217,30 +220,24 @@ internal fun MemoryDocumentScreen(
                 Icon(Icons.Filled.Check, "Save file")
             }
         } else {
-            IconButton(onClick = {
-                val toCopy = when (loadedState) {
-                    is VfsDocumentState.SmallFile -> loadedState.content
-                    is VfsDocumentState.LargeFile -> loadedState.pages.joinToString("") { it.content }
-                    else -> ""
-                }
-                clipboard.setText(AnnotatedString(toCopy))
-                if (isLarge) {
-                    Toast.makeText(androidCtx, "Copied loaded pages", Toast.LENGTH_SHORT).show()
-                }
-            }) {
-                Icon(Icons.Filled.ContentCopy, "Copy content", tint = colors.text)
-            }
-            if (!entry.readOnly) {
-                MemoryFileMenu(
-                    filename = filename,
-                    enabled = !busy,
-                    canDelete = canDelete,
-                    canEdit = canEdit,
-                    onEdit = onEdit,
-                    onDelete = { onDelete(entry) },
-                    onMove = onMove?.let { cb -> { cb(entry) } },
-                )
-            }
+            MemoryFileMenu(
+                filename = filename,
+                enabled = !busy,
+                canEdit = canEdit,
+                canDelete = canDelete,
+                onEdit = onEdit,
+                onDelete = if (entry.readOnly) null else ({ onDelete(entry) }),
+                onMove = onMove?.takeUnless { entry.readOnly }?.let { cb -> { cb(entry) } },
+                copyLabel = if (isLarge) "Copy loaded text" else "Copy",
+                onCopy = {
+                    val toCopy = smallContent
+                        ?: (loadedState as? VfsDocumentState.LargeFile)?.pages.orEmpty().joinToString("") { it.content }
+                    clipboard.setText(AnnotatedString(toCopy))
+                    if (isLarge) Toast.makeText(androidCtx, "Copied loaded pages", Toast.LENGTH_SHORT).show()
+                },
+                viewLabel = if (showSvgSource) "Show preview" else "Show source",
+                onSwitchView = if (isSvg && !isLarge) ({ showSvgSource = !showSvgSource }) else null,
+            )
         }
     }
 
@@ -262,6 +259,7 @@ internal fun MemoryDocumentScreen(
                         onChange = if (busy) null else ({ draft = it }),
                         editable = true,
                     )
+                    isSvg && !showSvgSource -> SvgFilePreview(loadedState.content)
                     markdown -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val parts = remember(loadedState.content) { splitMemoryMarkdown(loadedState.content) }
                         parts.forEach { part ->

@@ -125,11 +125,17 @@ internal suspend fun importLibraryItemFromUri(
         ?.use { if (it.moveToFirst()) it.getString(0) else null }
     val mime = resolver.getType(uri)
     val ext = name?.substringAfterLast('.', "")?.lowercase().orEmpty()
-    val isImage = forceImage ?: (
+    val isSvg = mime.equals("image/svg+xml", ignoreCase = true) || ext == "svg"
+    val isImage = !isSvg && (forceImage ?: (
         mime?.startsWith("image/") == true ||
             ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif")
-    )
-    val resolvedName = name ?: if (isImage) "Imported image" else "Imported text.txt"
+    ))
+    val resolvedName = when {
+        isSvg && ext != "svg" -> "${name ?: "Imported vector"}.svg"
+        name != null -> name
+        isImage -> "Imported image"
+        else -> "Imported text.txt"
+    }
     val importActor = VfsContext(isUiActor = true, isCancelled = { !jobContext.isActive })
     val entry = if (isImage) {
         val jpeg = LibraryImages.normalize(resolver, uri, importActor)
@@ -320,6 +326,7 @@ internal fun LibraryScreen(
                     "image/jpeg",
                     "image/png",
                     "image/webp",
+                    "image/svg+xml",
                     "text/*",
                     "application/json",
                     "application/xml",
@@ -366,32 +373,22 @@ internal fun LibraryScreen(
                     else onChooseImage(ChatImageReference(entry.fileId, entry.revision, entry.path.substringAfterLast('/')))
                 }
             } else if (opened?.isLibraryImage == true && fs != null) {
-                if (inBottomSheet) {
-                    LibrarySheetHeader(
-                        title = opened.path.substringAfterLast('/'),
-                        onClose = { selected = null },
-                        trailing = {
-                            if (onChooseImage != null) {
-                                TextButton(onClick = {
-                                    onChooseImage(ChatImageReference(opened.fileId, opened.revision, opened.path.substringAfterLast('/')))
-                                }) {
-                                    Text("Attach", color = colors.accent, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        },
-                    )
-                } else {
-                    PageHeader(opened.path.substringAfterLast('/'), { selected = null }) {
-                        if (onChooseImage != null) {
-                            TextButton(onClick = {
-                                onChooseImage(ChatImageReference(opened.fileId, opened.revision, opened.path.substringAfterLast('/')))
-                            }) { Text("Attach") }
-                        } else {
-                            IconButton(onClick = { pendingDelete = opened }) {
-                                Icon(Icons.Filled.DeleteOutline, "Delete", tint = colors.subtext)
-                            }
-                        }
+                val imageActions: @Composable () -> Unit = {
+                    if (onChooseImage != null) {
+                        TextButton(onClick = {
+                            onChooseImage(ChatImageReference(opened.fileId, opened.revision, opened.path.substringAfterLast('/')))
+                        }) { Text("Attach", color = colors.accent, fontWeight = FontWeight.SemiBold) }
                     }
+                    LibraryImageMenu(
+                        fs, actor, opened,
+                        onDelete = if (onChooseImage == null) ({ pendingDelete = opened }) else null,
+                    )
+                }
+                val filename = opened.path.substringAfterLast('/')
+                if (inBottomSheet) {
+                    LibrarySheetHeader(title = filename, onClose = { selected = null }, trailing = imageActions)
+                } else {
+                    PageHeader(filename, { selected = null }, trailing = imageActions)
                 }
                 LibraryImagePreview(fs, actor, opened)
             } else if (opened != null && fs != null) {
@@ -1025,6 +1022,40 @@ private fun LibraryEmptyCard(isFilesTab: Boolean, allowImport: Boolean) {
             }
         }
     }
+}
+
+@Composable
+internal fun LibraryImageMenu(
+    vfs: VirtualFileSystem,
+    actor: VfsContext,
+    entry: FileEntry,
+    onDelete: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var copying by remember(entry.fileId, entry.revision) { mutableStateOf(false) }
+    val filename = entry.path.substringAfterLast('/')
+    MemoryFileMenu(
+        filename = filename,
+        enabled = !copying,
+        canDelete = onDelete != null,
+        onDelete = onDelete,
+        onCopy = {
+            copying = true
+            scope.launch {
+                try {
+                    val jpeg = withContext(Dispatchers.IO) {
+                        vfs.readLibraryImage(actor, entry.fileId, entry.revision)
+                    }
+                    PreviewImageClipboardProvider.copy(context, filename, jpeg)
+                } catch (_: VfsException) {
+                    android.widget.Toast.makeText(context, "Couldn't copy image", android.widget.Toast.LENGTH_SHORT).show()
+                } finally {
+                    copying = false
+                }
+            }
+        },
+    )
 }
 
 @Composable
