@@ -1,18 +1,21 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import cast
 
 import httpx
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.admin import config_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.gateway import router as gateway_router
 from app.api.health import router
+from app.api.oauth import router as oauth_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -25,8 +28,19 @@ from app.core.errors import handle_http_error, handle_policy_unavailable, handle
 from app.core.middleware import RequestMiddleware
 from app.db.session import Database
 from app.gateway.service import DeviceConnectionHub
+from app.mcp_server.server import create_mcp_server
 
 _logger = logging.getLogger(__name__)
+
+
+class _McpPathMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") == "http" and scope.get("path") == "/mcp":
+            scope["path"] = "/mcp/"
+        await self.app(scope, receive, send)
 
 
 def create_app(
@@ -75,7 +89,15 @@ def create_app(
     )
     app.state.settings = config
     app.state.readiness_timeout = config.readiness_timeout
-    app.state.gateway_hub = DeviceConnectionHub()
+    hub = DeviceConnectionHub()
+    app.state.gateway_hub = hub
+    issuer_url = config.auth.jwt_issuer if config.auth is not None else "https://api.dialo.local"
+    mcp_server = create_mcp_server(
+        get_database=lambda: cast(Database, app.state.database),
+        hub=hub,
+        issuer_url=issuer_url,
+    )
+    app.add_middleware(_McpPathMiddleware)
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
     if config.auth is not None:
@@ -104,4 +126,6 @@ def create_app(
     app.include_router(admin_router)
     app.include_router(config_router)
     app.include_router(gateway_router)
+    app.include_router(oauth_router)
+    app.mount("/mcp", mcp_server.streamable_http_app())
     return app

@@ -9,6 +9,7 @@ dependencies = [
     "cryptography>=44,<52",
     "fastapi>=0.121,<1",
     "httpx>=0.28,<1",
+    "mcp>=1.9,<2",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.10,<3",
     "PyJWT[crypto]>=2.12,<3",
