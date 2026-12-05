@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.telecom.TelecomManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.simaigateway.companion.dialer.AiCallSession
@@ -80,6 +81,7 @@ object DeviceConnection {
         .build()
 
     var connectedToGateway by mutableStateOf(false); private set
+    val pendingApprovals = mutableStateListOf<RemoteCallRequest>()
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var running = false
     private val eventSeq = AtomicInteger(1)
@@ -325,11 +327,27 @@ object DeviceConnection {
                 val snap = dispatcher.submit(req)
                 pushCallSnapshot(app, snap)
             }
+            "approval_required" -> {
+                val c = o.optJSONObject("call") ?: return
+                val req = RemoteCallRequest.fromJson(c).copy(requiresApproval = true)
+                val snap = dispatcher.submit(req)
+                if (snap.status == RemoteCallStatus.AWAITING_APPROVAL &&
+                    pendingApprovals.none { it.callId == req.callId }
+                ) {
+                    pendingApprovals.add(req)
+                }
+                pushCallSnapshot(app, snap)
+            }
             "pending_jobs" -> {
                 val arr = o.optJSONArray("jobs") ?: return
                 for (i in 0 until arr.length()) {
                     val req = RemoteCallRequest.fromJson(arr.getJSONObject(i))
                     val snap = dispatcher.submit(req)
+                    if (snap.status == RemoteCallStatus.AWAITING_APPROVAL &&
+                        pendingApprovals.none { it.callId == req.callId }
+                    ) {
+                        pendingApprovals.add(req)
+                    }
                     pushCallSnapshot(app, snap)
                 }
             }
@@ -337,9 +355,24 @@ object DeviceConnection {
                 val callId = o.optString("call_id")
                 val reason = o.optString("reason", "Cancelled by remote client")
                 if (callId.isNotBlank()) {
+                    pendingApprovals.removeAll { it.callId == callId }
                     dispatcher.cancel(callId, reason)?.let { pushCallSnapshot(app, it) }
                 }
             }
         }
+    }
+
+    fun approvePendingCall(ctx: Context, callId: String) {
+        val app = ctx.applicationContext
+        pendingApprovals.removeAll { it.callId == callId }
+        val snap = RemoteCallService.dispatcher(app).approve(callId) ?: return
+        scope.launch { pushCallSnapshot(app, snap) }
+    }
+
+    fun rejectPendingCall(ctx: Context, callId: String) {
+        val app = ctx.applicationContext
+        pendingApprovals.removeAll { it.callId == callId }
+        val snap = RemoteCallService.dispatcher(app).reject(callId) ?: return
+        scope.launch { pushCallSnapshot(app, snap) }
     }
 }

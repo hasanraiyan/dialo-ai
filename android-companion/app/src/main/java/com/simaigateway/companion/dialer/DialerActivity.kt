@@ -111,7 +111,41 @@ class DialerActivity : ComponentActivity() {
         prefill = intent?.data?.takeIf { it.scheme == "tel" }?.schemeSpecificPart?.let { android.net.Uri.decode(it) } ?: ""
         aiRecordId = if (savedInstanceState == null) aiRecordFrom(intent)
             else savedInstanceState.getString(STATE_AI_RECORD)
-        setContent { DialerTheme { DialerRoot(prefill, aiRecordId) { aiRecordId = null } } }
+        setContent {
+            DialerTheme {
+                DialerRoot(prefill, aiRecordId) { aiRecordId = null }
+                val pending = com.simaigateway.companion.dialer.remote.DeviceConnection.pendingApprovals.firstOrNull()
+                if (pending != null) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Approve Remote AI Call?") },
+                        text = {
+                            Text(
+                                "Number: ${pending.phoneNumber}\n" +
+                                    "Goal: ${pending.objective}\n" +
+                                    "Max duration: ${pending.clampedDurationSeconds()}s"
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                com.simaigateway.companion.dialer.remote.DeviceConnection.approvePendingCall(
+                                    this@DialerActivity,
+                                    pending.callId,
+                                )
+                            }) { Text("Approve & Call") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                com.simaigateway.companion.dialer.remote.DeviceConnection.rejectPendingCall(
+                                    this@DialerActivity,
+                                    pending.callId,
+                                )
+                            }) { Text("Decline") }
+                        },
+                    )
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

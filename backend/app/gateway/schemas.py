@@ -122,6 +122,7 @@ class PendingCallJobOut(BaseModel):
     sim_id: str | None
     idempotency_key: str | None
     expires_at: datetime | None
+    requires_approval: bool = False
 
 
 class DeviceHeartbeatResponse(BaseModel):

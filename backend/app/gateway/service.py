@@ -37,7 +37,7 @@ from app.gateway.schemas import (
 
 _logger = logging.getLogger(__name__)
 
-_ACTIVE_DISPATCH_STATUSES = ("accepted", "queued")
+_ACTIVE_DISPATCH_STATUSES = ("accepted", "queued", "awaiting_approval")
 
 
 def _utcnow() -> datetime:
@@ -285,6 +285,7 @@ async def list_pending_jobs_for_device(
                 sim_id=job.sim_id,
                 idempotency_key=job.idempotency_key,
                 expires_at=job.expires_at,
+                requires_approval=job.status == "awaiting_approval",
             )
         )
     return out
