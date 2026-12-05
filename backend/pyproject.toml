@@ -16,6 +16,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.41,<2.1",
     "uuid6==2025.0.1",
     "uvicorn>=0.35,<1",
+    "websockets>=14,<16",
 ]
 
 [project.optional-dependencies]
