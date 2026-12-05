@@ -1,5 +1,6 @@
+import base64
 from html import escape
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
@@ -150,15 +151,41 @@ async def oauth_authorize_consent(
 
 @router.post("/oauth/token", response_model=TokenResponse)
 async def oauth_token_endpoint(
+    request: Request,
     db: Db,
-    grant_type: str = Form(...),
-    client_id: str = Form(...),
-    code: str | None = Form(None),
-    redirect_uri: str | None = Form(None),
-    code_verifier: str | None = Form(None),
-    refresh_token: str | None = Form(None),
 ) -> TokenResponse:
+    content_type = request.headers.get("content-type", "").lower()
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    data: dict[str, str] = {}
+    if "application/json" in content_type:
+        import json
+
+        parsed_json = json.loads(raw_body or "{}")
+        if isinstance(parsed_json, dict):
+            data = {str(k): str(v) for k, v in parsed_json.items() if v is not None}
+    else:
+        parsed_form = parse_qs(raw_body, keep_blank_values=True)
+        data = {k: v[0] for k, v in parsed_form.items() if v}
+
+    client_id = data.get("client_id", "").strip()
+    if not client_id:
+        auth = request.headers.get("authorization", "")
+        scheme, _, b64 = auth.partition(" ")
+        if scheme.lower() == "basic" and b64:
+            try:
+                decoded = base64.b64decode(b64.strip()).decode("utf-8")
+                client_id = decoded.partition(":")[0].strip()
+            except Exception:
+                client_id = ""
+
+    grant_type = data.get("grant_type", "").strip()
+    if not grant_type or not client_id:
+        raise HTTPException(400, detail="invalid_request")
+
     if grant_type == "authorization_code":
+        code = data.get("code", "").strip()
+        redirect_uri = data.get("redirect_uri", "").strip()
+        code_verifier = data.get("code_verifier", "").strip()
         if not code or not redirect_uri or not code_verifier:
             raise HTTPException(400, detail="invalid_request")
         return await exchange_authorization_code(
@@ -169,6 +196,7 @@ async def oauth_token_endpoint(
             code_verifier=code_verifier,
         )
     if grant_type == "refresh_token":
+        refresh_token = data.get("refresh_token", "").strip()
         if not refresh_token:
             raise HTTPException(400, detail="invalid_request")
         return await refresh_access_token(db, refresh_token=refresh_token, client_id=client_id)
