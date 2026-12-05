@@ -13,7 +13,11 @@ internal object ToolInputValidation {
     fun validate(definition: ToolDef, args: JSONObject): Issue? {
         val params = definition.params
         val unknown = args.keys().asSequence().firstOrNull { key -> params.none { it.name == key } }
-        if (unknown != null) return Issue(null, "Remove the unrecognized argument and use the tool schema.")
+        if (unknown != null) {
+            val expected = params.joinToString(", ") { if (it.required) "${it.name} (required)" else it.name }
+            val detail = if (expected.isEmpty()) "No arguments are accepted." else "Expected arguments: $expected."
+            return Issue(unknown, "Remove unrecognized argument '$unknown'. $detail")
+        }
         for (param in params) {
             if (!args.has(param.name) || args.isNull(param.name)) {
                 if (param.required) return Issue(param.name, "Provide ${param.name}.")
@@ -49,10 +53,13 @@ internal object ToolInputValidation {
         return null
     }
 
-    fun error(issue: Issue, previousFailures: Int): JSONObject {
+    fun error(issue: Issue, previousFailures: Int, schema: JSONObject? = null): JSONObject {
         val canCorrect = previousFailures + 1 < MAX_FAILURES
         return JSONObject().put("error", issue.message).put("code", INVALID_INPUT)
-            .put("parameter", issue.parameter)
+            .apply {
+                if (issue.parameter != null) put("parameter", issue.parameter)
+                if (schema != null) put("schema", schema)
+            }
             .put("can_correct", canCorrect)
             .put("next_action", if (canCorrect) "correct_once_or_ask_user" else "ask_user")
     }

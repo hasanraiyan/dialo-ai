@@ -1046,9 +1046,10 @@ object AssistantChat {
             if (definition == null && registryDefinition == null) {
                 return finishTool(call, message, step, JSONObject().put("error", "This tool is currently unavailable.").toString(), proto)
             }
+            val schemaOnFailure = if (proto !== call) registryDefinition?.toLoadedJson() else null
             if (definition != null) {
                 ToolInputValidation.validate(definition, call.args)?.let { issue ->
-                    return finishTool(call, message, step, ToolInputValidation.error(issue, previousFailures).toString(), proto)
+                    return finishTool(call, message, step, ToolInputValidation.error(issue, previousFailures, schemaOnFailure).toString(), proto)
                 }
             }
             if (proto !== call) {
@@ -1056,7 +1057,7 @@ object AssistantChat {
                 val bound = registryDefinition?.let { ToolExecutor(registry).validateArgs(it, call.args) }
                 if (bound != null) {
                     return finishTool(call, message, step,
-                        ToolInputValidation.error(ToolInputValidation.Issue(null, bound), previousFailures).toString(), proto)
+                        ToolInputValidation.error(ToolInputValidation.Issue(null, bound), previousFailures, schemaOnFailure).toString(), proto)
                 }
             }
             if (registered != null) {
