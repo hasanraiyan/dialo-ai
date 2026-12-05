@@ -173,6 +173,10 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".dialer.remote.RemoteCallService"
+            android:exported="false" />
+
         <provider
             android:name=".dialer.PreviewImageClipboardProvider"
             android:authorities="${applicationId}.preview-clipboard"

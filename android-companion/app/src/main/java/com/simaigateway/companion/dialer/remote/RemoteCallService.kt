@@ -23,6 +23,9 @@ class RemoteCallService : Service() {
         super.onCreate()
         val disp = dispatcher(applicationContext)
         disp.reconcileOnStartup()
+        if (DeviceConnection.isRemoteCallingEnabled(applicationContext)) {
+            DeviceConnection.startGateway(applicationContext, disp)
+        }
         serviceScope.launch {
             CallManager.events.collect { event ->
                 if (event is CallLifecycleEvent.Removed && !CallManager.isBusy()) {
@@ -30,13 +33,25 @@ class RemoteCallService : Service() {
                 }
             }
         }
+        serviceScope.launch {
+            disp.latestEvent.collect { snap ->
+                if (snap != null) {
+                    DeviceConnection.pushCallSnapshot(applicationContext, snap)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val disp = dispatcher(applicationContext)
+        if (DeviceConnection.isRemoteCallingEnabled(applicationContext)) {
+            DeviceConnection.startGateway(applicationContext, disp)
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        DeviceConnection.stopGateway()
         serviceScope.cancel()
         super.onDestroy()
     }

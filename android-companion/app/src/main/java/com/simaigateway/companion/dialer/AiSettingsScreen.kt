@@ -212,6 +212,7 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
                         }
                     }
                 }
+                item { com.simaigateway.companion.dialer.remote.RemoteCallingSettingsSection() }
                 item { SectionLabel("Automation & Persona") }
                 item {
                     LaunchedEffect(Unit) { AiAutomation.init(ctx); CallRecords.init(ctx) }

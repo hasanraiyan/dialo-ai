@@ -1,6 +1,9 @@
 package com.simaigateway.companion.dialer.remote
 
 import com.simaigateway.companion.dialer.AiCallSessionListener
+import com.simaigateway.companion.dialer.GeminiLiveClient
+import com.simaigateway.companion.dialer.LiveCallbacks
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -189,6 +192,35 @@ class RemoteCallArchitectureTest {
         val cancelled = dispatcher.cancel("c_active", "User cancelled", nowMs = 5000L)
         assertEquals(RemoteCallStatus.CANCELLED, cancelled?.status)
         assertEquals(listOf("c_active"), adapter.disconnectedCallIds)
+    }
+
+    @Test
+    fun geminiLiveClient_includesCompressionAndSessionResumptionInSetup() {
+        val dummyCb = object : LiveCallbacks {
+            override fun onReady() {}
+            override fun onAudio(pcm24k: ByteArray) {}
+            override fun onCallerText(text: String) {}
+            override fun onAiText(text: String) {}
+            override fun onInterrupted() {}
+            override fun onTurnComplete() {}
+            override fun onToolCall(id: String, name: String, args: JSONObject) {}
+            override fun onClosed(reason: String?) {}
+        }
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "gemini-2.5-flash-native-audio-preview",
+            system = "You are a helpful assistant.",
+            tools = emptyList(),
+            cb = dummyCb,
+        )
+        val initialSetup = client.buildSetupPayload(handle = null).getJSONObject("setup")
+        assertTrue(initialSetup.has("contextWindowCompression"))
+        assertTrue(initialSetup.getJSONObject("contextWindowCompression").has("slidingWindow"))
+        assertTrue(initialSetup.has("sessionResumption"))
+        assertFalse(initialSetup.getJSONObject("sessionResumption").has("handle"))
+
+        val resumedSetup = client.buildSetupPayload(handle = "resume_handle_123").getJSONObject("setup")
+        assertEquals("resume_handle_123", resumedSetup.getJSONObject("sessionResumption").getString("handle"))
     }
 
     private class FakeTelephonyAdapter : RemoteTelephonyAdapter {

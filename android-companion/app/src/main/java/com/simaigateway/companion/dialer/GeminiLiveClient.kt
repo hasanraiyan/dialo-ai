@@ -37,6 +37,9 @@ class GeminiLiveClient(
     private val cb: LiveCallbacks,
     private val voice: String = "",
     private val setupTimeoutMs: Long = 15_000L,
+    private val enableCompression: Boolean = true,
+    private val enableResumption: Boolean = true,
+    private val maxReconnects: Int = 3,
 ) {
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
     private val timeoutExecutor = Executors.newSingleThreadScheduledExecutor()
@@ -45,6 +48,9 @@ class GeminiLiveClient(
     @Volatile private var closed = false
     @Volatile var ready = false; private set
     @Volatile var sessionHandle: String? = null; private set
+    @Volatile private var resumable = false
+    @Volatile private var reconnectAttempts = 0
+    @Volatile private var hasSignaledReady = false
 
     fun connect() {
         if (closed) return
@@ -59,23 +65,38 @@ class GeminiLiveClient(
             cb.onClosed(AiPower.OFF_MESSAGE)
             return
         }
+        openSocket()
+    }
+
+    private fun openSocket() {
+        if (closed || !AiPower.enabled.value) return
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         val socket = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (closed || !AiPower.enabled.value) webSocket.cancel() else webSocket.send(setup().toString())
+                if (closed || !AiPower.enabled.value) webSocket.cancel() else webSocket.send(buildSetupPayload().toString())
             }
             override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handle(bytes.utf8())
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); finish(reason.ifBlank { null }) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish(reason.ifBlank { null })
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== ws) return
+                webSocket.close(1000, null)
+                handleDisconnect(reason.ifBlank { null }, authError = false)
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== ws) return
+                handleDisconnect(reason.ifBlank { null }, authError = false)
+            }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== ws) return
+                val isAuth = response?.code == 401 || response?.code == 403 || response?.code == 400
                 // Never include the request URL (it holds the key) in anything shown or logged.
-                finish(
+                handleDisconnect(
                     when {
-                        response?.code == 401 || response?.code == 403 || response?.code == 400 -> "The provider rejected the key or model."
+                        isAuth -> "The provider rejected the key or model."
                         t is java.net.UnknownHostException -> "Can't reach the provider."
                         else -> "The AI connection dropped."
-                    }
+                    },
+                    authError = isAuth,
                 )
             }
         })
@@ -83,6 +104,7 @@ class GeminiLiveClient(
         if (closed) {
             socket.cancel()
         } else if (setupTimeoutMs > 0L) {
+            timeoutFuture?.cancel(false)
             timeoutFuture = timeoutExecutor.schedule({
                 if (!ready && !closed) {
                     socket.cancel()
@@ -92,7 +114,27 @@ class GeminiLiveClient(
         }
     }
 
-    private fun setup(): JSONObject {
+    private fun handleDisconnect(reason: String?, authError: Boolean) {
+        if (closed) return
+        val handle = sessionHandle
+        if (!authError && enableResumption && resumable && !handle.isNullOrBlank() &&
+            reconnectAttempts < maxReconnects && AiPower.enabled.value
+        ) {
+            reconnectAttempts++
+            ready = false
+            timeoutFuture?.cancel(false)
+            timeoutFuture = null
+            timeoutExecutor.execute {
+                if (!closed && AiPower.enabled.value) {
+                    openSocket()
+                }
+            }
+            return
+        }
+        finish(reason)
+    }
+
+    internal fun buildSetupPayload(handle: String? = sessionHandle): JSONObject {
         val s = JSONObject()
             .put("model", "models/$model")
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")).apply {
@@ -102,6 +144,14 @@ class GeminiLiveClient(
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
+        if (enableCompression) {
+            s.put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
+        }
+        if (enableResumption) {
+            val res = JSONObject()
+            if (!handle.isNullOrBlank()) res.put("handle", handle)
+            s.put("sessionResumption", res)
+        }
         if (tools.isNotEmpty()) s.put("tools", JSONArray().put(JSONObject().put("functionDeclarations",
             JSONArray().apply { tools.forEach { put(ChatClient.toolJson(it, upper = true)) } })))
         return JSONObject().put("setup", s)
@@ -113,12 +163,29 @@ class GeminiLiveClient(
         if (o.has("setupComplete")) {
             timeoutFuture?.cancel(false)
             timeoutFuture = null
+            reconnectAttempts = 0
             ready = true
-            cb.onReady()
+            if (!hasSignaledReady) {
+                hasSignaledReady = true
+                cb.onReady()
+            }
             return
         }
-        o.optJSONObject("sessionResumptionUpdate")?.optString("newHandle")?.takeIf { it.isNotBlank() }?.let {
-            sessionHandle = it
+        o.optJSONObject("sessionResumptionUpdate")?.let { upd ->
+            upd.optString("newHandle").takeIf { it.isNotBlank() }?.let { sessionHandle = it }
+            if (upd.has("resumable")) resumable = upd.optBoolean("resumable", false)
+        }
+        if (o.has("goAway") && enableResumption && resumable && !sessionHandle.isNullOrBlank() &&
+            reconnectAttempts < maxReconnects
+        ) {
+            val oldWs = ws
+            reconnectAttempts++
+            ready = false
+            timeoutExecutor.execute {
+                try { oldWs?.close(1000, "goAway") } catch (_: Throwable) {}
+                if (!closed && AiPower.enabled.value) openSocket()
+            }
+            return
         }
         o.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { arr ->
             for (i in 0 until arr.length()) {

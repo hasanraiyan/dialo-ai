@@ -1,13 +1,34 @@
 package com.simaigateway.companion.dialer.remote
 
 import android.content.Context
+import android.os.Build
 import android.telecom.TelecomManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.simaigateway.companion.dialer.AiCallSession
 import com.simaigateway.companion.dialer.AiPower
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
 import com.simaigateway.companion.dialer.HelperControl
+import com.simaigateway.companion.lab.LabLog
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class DeviceReadinessSnapshot(
     val online: Boolean,
@@ -43,14 +64,25 @@ data class DeviceReadinessSnapshot(
 }
 
 /**
- * Evaluates local device readiness and manages connection state to the Dialo backend gateway.
+ * Evaluates local device readiness and manages the authenticated WebSocket/HTTPS
+ * connection to the Dialo backend device execution gateway.
  */
 object DeviceConnection {
     private const val PREFS_NAME = "remote_calling_prefs"
     private const val KEY_REMOTE_ENABLED = "remote_calling_enabled"
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-    @Volatile var connectedToGateway: Boolean = false
-        private set
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val http = OkHttpClient.Builder()
+        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .build()
+
+    var connectedToGateway by mutableStateOf(false); private set
+    @Volatile private var activeWs: WebSocket? = null
+    @Volatile private var running = false
+    private val eventSeq = AtomicInteger(1)
 
     fun isRemoteCallingEnabled(ctx: Context): Boolean =
         ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -100,5 +132,214 @@ object DeviceConnection {
             remoteCallingEnabled = remoteEnabled,
             queuedCalls = store.listQueued().size,
         )
+    }
+
+    suspend fun ensureDeviceRegistered(ctx: Context): String? {
+        val app = ctx.applicationContext
+        CloudAuthManager.currentDeviceToken(app)?.let { return it }
+        val base = CloudAuthManager.backendUrl(app)
+        if (base.isBlank()) return null
+        val accessToken = CloudAuthManager.getValidAccessToken(app) ?: return null
+
+        val sims = DialerData.sims(app)
+        val simsArr = JSONArray().apply {
+            sims.forEachIndexed { idx, s ->
+                put(
+                    JSONObject()
+                        .put("sim_id", s.handle.id)
+                        .put("carrier", s.label)
+                        .put("label", s.label)
+                        .put("is_default", idx == 0)
+                )
+            }
+        }
+        val payload = JSONObject()
+            .put("name", Build.MODEL ?: "Android Phone")
+            .put("is_default", true)
+            .put("sims", simsArr)
+            .toString()
+            .toRequestBody(JSON_MEDIA)
+
+        val req = Request.Builder()
+            .url("$base/api/v1/gateway/devices/register")
+            .header("Authorization", "Bearer $accessToken")
+            .post(payload)
+            .build()
+
+        return try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    LabLog.add("gateway register failed: ${resp.code}")
+                    return null
+                }
+                val o = JSONObject(resp.body?.string().orEmpty())
+                val devId = o.getString("device_id")
+                val devToken = o.getString("device_token")
+                CloudAuthManager.saveDeviceCredentials(app, devId, devToken)
+                devToken
+            }
+        } catch (t: Throwable) {
+            LabLog.add("gateway register error: ${t.javaClass.simpleName}")
+            null
+        }
+    }
+
+    fun startGateway(ctx: Context, dispatcher: RemoteCallDispatcher) {
+        val app = ctx.applicationContext
+        if (running) return
+        running = true
+        scope.launch {
+            while (running && isRemoteCallingEnabled(app)) {
+                val base = CloudAuthManager.backendUrl(app)
+                val token = ensureDeviceRegistered(app)
+                if (base.isBlank() || token.isNullOrBlank()) {
+                    connectedToGateway = false
+                    delay(10_000L)
+                    continue
+                }
+                connectWebSocketOnce(app, base, token, dispatcher)
+                if (running && isRemoteCallingEnabled(app)) {
+                    delay(5_000L)
+                }
+            }
+            connectedToGateway = false
+        }
+    }
+
+    fun stopGateway() {
+        running = false
+        connectedToGateway = false
+        activeWs?.close(1000, "stopped")
+        activeWs = null
+    }
+
+    fun pushCallSnapshot(ctx: Context, snapshot: RemoteCallSnapshot) {
+        val ws = activeWs ?: return
+        val seq = eventSeq.getAndIncrement()
+        val eventPayload = JSONObject()
+            .put("seq", seq)
+            .put("event_type", "state_changed")
+            .put("status", snapshot.status.wireName)
+            .put("phone_state", snapshot.phoneState.wireName)
+            .put("agent_state", snapshot.agentState.wireName)
+            .put("failure_code", snapshot.failureCode ?: JSONObject.NULL)
+            .put("failure_message", snapshot.failureMessage ?: JSONObject.NULL)
+            .put("ended_by", snapshot.endedBy ?: JSONObject.NULL)
+        ws.send(
+            JSONObject()
+                .put("type", "call_event")
+                .put("call_id", snapshot.callId)
+                .put("data", eventPayload)
+                .toString()
+        )
+        if (snapshot.status.isTerminal && !snapshot.summary.isNullOrBlank()) {
+            val resPayload = JSONObject()
+                .put("outcome", snapshot.outcome ?: snapshot.status.wireName)
+                .put("summary", snapshot.summary)
+                .put("key_findings", JSONArray(snapshot.keyFindings))
+                .put("action_items", JSONArray(snapshot.actionItems))
+                .put("commitments_made", JSONArray(snapshot.commitmentsMade))
+                .put("transcript_available", snapshot.transcript.isNotEmpty())
+            ws.send(
+                JSONObject()
+                    .put("type", "call_result")
+                    .put("call_id", snapshot.callId)
+                    .put("data", resPayload)
+                    .toString()
+            )
+        }
+    }
+
+    private suspend fun connectWebSocketOnce(
+        app: Context,
+        base: String,
+        deviceToken: String,
+        dispatcher: RemoteCallDispatcher,
+    ) {
+        val wsUrl = base
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://") + "/api/v1/gateway/device/ws"
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("x-device-token", deviceToken)
+            .build()
+
+        val done = CompletableDeferred<Unit>()
+        val socket = http.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                activeWs = webSocket
+                connectedToGateway = true
+                sendReadiness(app, webSocket)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleGatewayMessage(app, dispatcher, text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                if (activeWs === webSocket) activeWs = null
+                connectedToGateway = false
+                done.complete(Unit)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (activeWs === webSocket) activeWs = null
+                connectedToGateway = false
+                done.complete(Unit)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (activeWs === webSocket) activeWs = null
+                connectedToGateway = false
+                done.complete(Unit)
+            }
+        })
+        activeWs = socket
+        done.await()
+    }
+
+    private fun sendReadiness(app: Context, ws: WebSocket) {
+        val snap = inspectReadiness(app)
+        val data = JSONObject()
+            .put("call_state", snap.callState)
+            .put("ai_enabled", snap.aiEnabled)
+            .put("voice_model_ready", snap.voiceModelReady)
+            .put("audio_helper_ready", snap.audioHelperReady)
+            .put("default_dialer", snap.defaultDialer)
+            .put("remote_calling_enabled", snap.remoteCallingEnabled)
+            .put("queued_calls", snap.queuedCalls)
+        ws.send(JSONObject().put("type", "readiness").put("data", data).toString())
+    }
+
+    private fun handleGatewayMessage(
+        app: Context,
+        dispatcher: RemoteCallDispatcher,
+        raw: String,
+    ) {
+        val o = try { JSONObject(raw) } catch (_: Exception) { return }
+        when (o.optString("type")) {
+            "execute_call" -> {
+                val c = o.optJSONObject("call") ?: return
+                val req = RemoteCallRequest.fromJson(c)
+                val snap = dispatcher.submit(req)
+                pushCallSnapshot(app, snap)
+            }
+            "pending_jobs" -> {
+                val arr = o.optJSONArray("jobs") ?: return
+                for (i in 0 until arr.length()) {
+                    val req = RemoteCallRequest.fromJson(arr.getJSONObject(i))
+                    val snap = dispatcher.submit(req)
+                    pushCallSnapshot(app, snap)
+                }
+            }
+            "cancel_call" -> {
+                val callId = o.optString("call_id")
+                val reason = o.optString("reason", "Cancelled by remote client")
+                if (callId.isNotBlank()) {
+                    dispatcher.cancel(callId, reason)?.let { pushCallSnapshot(app, it) }
+                }
+            }
+        }
     }
 }
