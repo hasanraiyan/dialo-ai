@@ -2,12 +2,11 @@
 
 import { MockWaterfall } from "@/components/dashboard/mock-waterfall";
 import * as React from "react";
-import Link from "next/link";
-import { ArrowRight, LockKeyhole, Plus, Search } from "lucide-react";
+import { LockKeyhole, Search } from "lucide-react";
 
 import { AdminDataBoundary, AdminField, AdminConfirmation, AdminPageHeading, AdminPagination, AdminTable, formatAdminCurrency, formatAdminNumber, formatAdminTimestamp, inputClassName, selectClassName, StatusBadge, textAreaClassName, useAdminData, usePagedRows } from "./admin-ui";
 import { useAdmin } from "./admin-provider";
-import type { AdminAuditEntry, AdminFeatureFlag, AdminModel, AdminPrice, AdminProvider, AdminSetting, AdminStatus, ModelCapability, ModelState, PriceUnit } from "@/lib/admin-mock";
+import type { AdminAuditEntry, AdminFeatureFlag, AdminModel, AdminProvider, AdminSetting, AdminStatus, ModelCapability } from "@/lib/admin-mock";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/patterns/state-view";
@@ -112,219 +111,53 @@ function UserDirectory({ users }: { users: import("@/lib/admin-mock").AdminUser[
   );
 }
 
-function ProviderDirectory({ providers }: { providers: AdminProvider[] }) {
-  const { service, role, mutate } = useAdmin();
-  const [pending, setPending] = React.useState<{ provider: AdminProvider; enabled: boolean } | null>(null);
-  return (
-    <div className="space-y-5">
-      <AdminPageHeading title="Providers" description="Review connection state, daily summary metrics, model associations and safe secret-reference labels. No credential material is available in this mock." />
-      <div className="grid gap-3">
-        {providers.map((provider) => {
-          return (
-            <article key={provider.id} className="grid min-w-0 gap-4 border border-border bg-card p-4 md:grid-cols-[1.3fr_1fr_0.9fr_auto] md:items-center">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-semibold">{provider.name}</h3>
-                  <StatusBadge>{provider.enabled ? provider.health : "disabled"}</StatusBadge>
-                </div>
-                <p className="mt-1 text-sm text-muted-foreground">{provider.summary}</p>
-                <p className="mt-2 text-xs text-muted-foreground">Models: {provider.modelIds.length ? provider.modelIds.map((id) => (
-                  <Link key={id} href={`/admin/models?search=${encodeURIComponent(id)}`} className="mr-2 inline-flex items-center gap-1 text-primary underline underline-offset-2">{id}<ArrowRight className="size-3" aria-hidden="true" /></Link>
-                )) : "No linked models"}</p>
-              </div>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div><p className="text-xs text-muted-foreground">Requests today</p><p className="mt-1 font-medium tabular-nums">{formatAdminNumber(provider.requestsToday)}</p></div>
-                <div><p className="text-xs text-muted-foreground">Spend today</p><p className="mt-1 font-medium tabular-nums">{formatAdminCurrency(provider.spendToday)}</p></div>
-              </div>
-              <div className="min-w-0 border-l border-border pl-3">
-                <p className="text-xs font-medium">Secret reference · metadata only</p>
-                <code className="mt-1 block break-all text-xs text-muted-foreground">{provider.secretReference}</code>
-                <p className="mt-1 text-[11px] text-muted-foreground">No secret value is stored or displayed.</p>
-              </div>
-              <Button type="button" variant={provider.enabled ? "outline" : "default"} onClick={() => setPending({ provider, enabled: !provider.enabled })}>
-                {provider.enabled ? "Disable provider" : "Enable provider"}
-              </Button>
-            </article>
-          );
-        })}
-      </div>
-      <AdminConfirmation
-        open={pending !== null}
-        title={`${pending?.enabled ? "Enable" : "Disable"} ${pending?.provider.name ?? "provider"}?`}
-        description="This confirmation changes only the local provider fixture and records a mock audit event. It will not connect to or configure a real provider."
-        confirmLabel={`${pending?.enabled ? "Enable" : "Disable"} mock provider`}
-        destructive={!pending?.enabled}
-        onCancel={() => setPending(null)}
-        onConfirm={async () => {
-          if (!pending) return;
-          await mutate(service.setProviderEnabled(pending.provider.id, pending.enabled, role), `Mock provider ${pending.enabled ? "enabled" : "disabled"}.`);
-        }}
-      />
-    </div>
-  );
-}
-
 export function AdminUsers() {
   const query = useAdminData("users");
   return <AdminDataBoundary query={query} label="mock users" emptyTitle="No user fixtures" emptyDescription="The selected mock data scenario contains no user accounts.">{(users) => <UserDirectory users={users} />}</AdminDataBoundary>;
 }
 
-export function AdminProviders() {
-  const query = useAdminData("providers");
-  return <AdminDataBoundary query={query} label="mock providers" emptyTitle="No provider fixtures" emptyDescription="The selected mock data scenario contains no provider records.">{(providers) => <ProviderDirectory providers={providers} />}</AdminDataBoundary>;
-}
-
-function ModelDirectory({ models, providers }: { models: AdminModel[]; providers: AdminProvider[] }) {
-  const { service, role, mutate } = useAdmin();
-  const blankModel = (): AdminModel => ({
-    id: "",
-    name: "",
-    providerId: providers[0]?.id ?? "",
-    capabilities: ["chat"],
+const MOCK_MODEL_ROLES = [
+  {
+    id: "voice",
+    role: "Voice model",
+    modelName: "gemini-3.8-live",
+    providerType: "gemini",
+    capabilities: ["live voice", "live audio input", "live audio output"],
+    envBaseUrl: "DIALO_VOICE_BASE_URL",
+    envApiKey: "DIALO_VOICE_API_KEY",
     status: "active",
-    creditsPerRequest: 1,
-  });
-  const [draft, setDraft] = React.useState<AdminModel>(blankModel);
-  const [editing, setEditing] = React.useState<string | null>(null);
-  const [formError, setFormError] = React.useState("");
-  const [pendingSave, setPendingSave] = React.useState(false);
-  const [pendingStatus, setPendingStatus] = React.useState<{ id: string; name: string; status: ModelState } | null>(null);
-  const [search, setSearch] = React.useState("");
-  const [providerFilter, setProviderFilter] = React.useState("all");
-  const [capabilityFilter, setCapabilityFilter] = React.useState("all");
-  const [statusFilter, setStatusFilter] = React.useState("all");
-
-  const filtered = models.filter((model) => {
-    const text = `${model.id} ${model.name}`.toLowerCase().includes(search.toLowerCase());
-    return text &&
-      (providerFilter === "all" || model.providerId === providerFilter) &&
-      (capabilityFilter === "all" || model.capabilities.includes(capabilityFilter as ModelCapability)) &&
-      (statusFilter === "all" || model.status === statusFilter);
-  });
-
-  const edit = (model: AdminModel) => {
-    setEditing(model.id);
-    setDraft({ ...model, capabilities: [...model.capabilities] });
-    setFormError("");
-  };
-  const toggleCapability = (capability: ModelCapability) => {
-    setDraft((current) => ({
-      ...current,
-      capabilities: current.capabilities.includes(capability)
-        ? current.capabilities.filter((item) => item !== capability)
-        : [...current.capabilities, capability],
-    }));
-  };
-  const submit = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const id = (editing ?? draft.id.trim().toLowerCase());
-    if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(id)) return setFormError("Use a unique model ID with 3–64 lowercase letters, numbers, or hyphens.");
-    if (draft.name.trim().length < 3) return setFormError("Enter a model name with at least 3 characters.");
-    if (!draft.providerId) return setFormError("Select a provider.");
-    if (!draft.capabilities.length) return setFormError("Choose at least one capability.");
-    if (!Number.isFinite(draft.creditsPerRequest) || draft.creditsPerRequest <= 0) return setFormError("Credits per request must be greater than zero.");
-    setFormError("");
-    setDraft({ ...draft, id });
-    setPendingSave(true);
-  };
-  const save = async () => {
-    const result = await mutate(service.saveModel({ ...draft, id: editing ?? draft.id, name: draft.name.trim() }, role), `Mock model ${editing ? "updated" : "created"}.`);
-    if (result.ok) {
-      setEditing(null);
-      setDraft(blankModel());
-    }
-  };
-
-  return (
-    <div className="space-y-5">
-      <AdminPageHeading title="Model catalogue" description="Search, filter, edit and rehearse validated model state changes against the local catalogue." />
-      <form onSubmit={submit} className="space-y-4 border border-border bg-card p-4 sm:p-5" noValidate>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold">{editing ? "Edit model" : "Add a mock model"}</h3>
-            <p className="mt-1 text-xs text-muted-foreground">Changes are local to this preview and are audited.</p>
-          </div>
-          {editing && <Button type="button" variant="outline" size="sm" onClick={() => { setEditing(null); setDraft(blankModel()); setFormError(""); }}>Cancel edit</Button>}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <AdminField id="model-id" label="Model ID">
-            <input id="model-id" className={inputClassName} value={editing ?? draft.id} disabled={Boolean(editing)} placeholder="provider-model-id" onChange={(event) => setDraft({ ...draft, id: event.target.value })} />
-          </AdminField>
-          <AdminField id="model-name" label="Display name">
-            <input id="model-name" className={inputClassName} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Example model" />
-          </AdminField>
-          <AdminField id="model-provider" label="Provider">
-            <select id="model-provider" className={selectClassName} value={draft.providerId} onChange={(event) => setDraft({ ...draft, providerId: event.target.value })}>
-              {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-            </select>
-          </AdminField>
-          <AdminField id="model-credit-price" label="Credits per request">
-            <input id="model-credit-price" className={inputClassName} inputMode="decimal" type="number" min="0.001" max="10000" step="0.001" value={draft.creditsPerRequest} onChange={(event) => setDraft({ ...draft, creditsPerRequest: Number(event.target.value) })} />
-          </AdminField>
-        </div>
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">Capabilities</legend>
-          <div className="flex flex-wrap gap-x-5 gap-y-2">
-            {CAPABILITIES.map((capability) => (
-              <label key={capability} className="inline-flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={draft.capabilities.includes(capability)} onChange={() => toggleCapability(capability)} className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" />
-                {capability.replace("_", " ")}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        <div className="flex flex-wrap items-end gap-3">
-          <AdminField id="model-form-status" label="Catalogue state">
-            <select id="model-form-status" className={selectClassName} value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value as ModelState })}>
-              <option value="active">Active</option><option value="degraded">Degraded</option><option value="disabled">Disabled</option>
-            </select>
-          </AdminField>
-          <Button type="submit"><Plus className="size-4" aria-hidden="true" />{editing ? "Review model edit" : "Review new model"}</Button>
-          {formError && <p role="alert" className="text-sm font-medium text-destructive">{formError}</p>}
-        </div>
-      </form>
-
-      <section className="space-y-3">
-        <div className="flex flex-col gap-3 border border-border bg-muted/20 p-3 lg:flex-row lg:items-end">
-          <SearchBox id="admin-model-search" label="Search models" value={search} onChange={setSearch} placeholder="Model name or ID" />
-          <div className="grid grid-cols-2 gap-3 sm:flex">
-            <FilterSelect id="admin-model-provider" label="Provider" value={providerFilter} onChange={setProviderFilter} options={[["all", "All providers"], ...providers.map((item) => [item.id, item.name] as [string, string])]} />
-            <FilterSelect id="admin-model-capability" label="Capability" value={capabilityFilter} onChange={setCapabilityFilter} options={[["all", "All capabilities"], ...CAPABILITIES.map((item) => [item, item.replace("_", " ")] as [string, string])]} />
-            <FilterSelect id="admin-model-status" label="Status" value={statusFilter} onChange={setStatusFilter} options={[["all", "All states"], ["active", "Active"], ["degraded", "Degraded"], ["disabled", "Disabled"]]} />
-          </div>
-        </div>
-        {filtered.length === 0 ? <EmptyState title="No models match your filters" description="Adjust the search or filters to see model fixtures." /> : (
-          <AdminTable caption="Filterable mock model catalogue" columns={["Model", "Provider", "Capabilities", "Credits / request", "Status", "Actions"]}>
-            {filtered.map((model) => (
-              <tr key={model.id} className="border-b border-border last:border-0">
-                <td className="px-3 py-3"><p className="text-sm font-medium">{model.name}</p><p className="font-mono text-xs text-muted-foreground">{model.id}</p></td>
-                <td className="px-3 py-3 text-sm">{providers.find((provider) => provider.id === model.providerId)?.name ?? "Unknown provider"}</td>
-                <td className="px-3 py-3 text-xs capitalize">{model.capabilities.map((value) => value.replace("_", " ")).join(", ")}</td>
-                <td className="px-3 py-3 text-sm tabular-nums">{formatAdminNumber(model.creditsPerRequest, 3)}</td>
-                <td className="px-3 py-3"><StatusBadge>{model.status}</StatusBadge></td>
-                <td className="space-y-2 px-3 py-3">
-                  <Button type="button" variant="outline" size="sm" onClick={() => edit(model)}>Edit</Button>
-                  <label className="block">
-                    <span className="sr-only">Set status for {model.name}</span>
-                    <select className={`${selectClassName} min-w-32`} value={model.status} onChange={(event) => setPendingStatus({ id: model.id, name: model.name, status: event.target.value as ModelState })}>
-                      <option value="active">Active</option><option value="degraded">Degraded</option><option value="disabled">Disabled</option>
-                    </select>
-                  </label>
-                </td>
-              </tr>
-            ))}
-          </AdminTable>
-        )}
-      </section>
-
-      <AdminConfirmation open={pendingSave} title={`${editing ? "Save changes to" : "Create"} ${draft.name || "model"}?`} description="Confirm to update the deterministic mock catalogue and append a local audit event. No provider API will be called." confirmLabel="Confirm model change" onCancel={() => setPendingSave(false)} onConfirm={save} />
-      <AdminConfirmation open={pendingStatus !== null} title={`Change ${pendingStatus?.name ?? "model"} status?`} description={`Set its local catalogue state to ${pendingStatus?.status ?? "the selected state"}. A mock audit entry will be created.`} confirmLabel="Confirm status change" onCancel={() => setPendingStatus(null)} onConfirm={async () => {
-        if (!pendingStatus) return;
-        await mutate(service.setModelStatus(pendingStatus.id, pendingStatus.status, role), "Mock model status changed.");
-      }} />
-    </div>
-  );
-}
+  },
+  {
+    id: "llm",
+    role: "LLM (DeepSeek via Superlinked Serverless)",
+    modelName: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    providerType: "openai-compatible",
+    capabilities: ["chat", "chat streaming", "chat tools", "chat structured output"],
+    envBaseUrl: "DIALO_LLM_BASE_URL",
+    envApiKey: "DIALO_LLM_API_KEY",
+    status: "active",
+  },
+  {
+    id: "image-gen",
+    role: "Image Generation model",
+    modelName: "black-forest-labs/flux.1.1-pro",
+    providerType: "openai-compatible",
+    capabilities: ["image"],
+    envBaseUrl: "DIALO_IMAGE_GEN_BASE_URL",
+    envApiKey: "DIALO_IMAGE_GEN_API_KEY",
+    status: "active",
+  },
+  {
+    id: "image-edit",
+    role: "Image Edit model",
+    modelName: "black-forest-labs/flux.1.1-pro",
+    providerType: "openai-compatible",
+    capabilities: ["image edit"],
+    envBaseUrl: "DIALO_IMAGE_EDIT_BASE_URL",
+    envApiKey: "DIALO_IMAGE_EDIT_API_KEY",
+    status: "active",
+  },
+] as const;
 
 function FilterSelect({ id, label, value, onChange, options }: {
   id: string;
@@ -344,135 +177,41 @@ function FilterSelect({ id, label, value, onChange, options }: {
 }
 
 export function AdminModels() {
-  const models = useAdminData("models");
-  const providers = useAdminData("providers");
-  return (
-    <AdminDataBoundary query={models} label="model catalogue" emptyTitle="No model fixtures" emptyDescription="The selected scenario contains no catalogue entries.">
-      {(modelItems) => <AdminDataBoundary query={providers} label="provider references" emptyTitle="No providers configured" emptyDescription="Create a provider fixture before adding a model.">{(providerItems) => <ModelDirectory models={modelItems} providers={providerItems} />}</AdminDataBoundary>}
-    </AdminDataBoundary>
-  );
-}
-
-function PricingDirectory({ prices, models }: { prices: AdminPrice[]; models: AdminModel[] }) {
-  const { service, role, mutate } = useAdmin();
-  const blankPrice = (): AdminPrice => ({
-    id: "",
-    modelId: models[0]?.id ?? "",
-    version: "v1.1",
-    capability: models[0]?.capabilities[0] ?? "chat",
-    credits: 1,
-    unit: "1K tokens",
-    status: "scheduled",
-    effectiveAt: "2026-12-10",
-  });
-  const [draft, setDraft] = React.useState<AdminPrice>(blankPrice);
-  const [editing, setEditing] = React.useState<string | null>(null);
-  const [formError, setFormError] = React.useState("");
-  const [pendingSave, setPendingSave] = React.useState(false);
-  const [modelFilter, setModelFilter] = React.useState("all");
-  const [statusFilter, setStatusFilter] = React.useState("all");
-  const [search, setSearch] = React.useState("");
-  const modelOptions = models.find((model) => model.id === draft.modelId)?.capabilities ?? [];
-  const filtered = prices.filter((price) => {
-    const model = models.find((item) => item.id === price.modelId);
-    return (modelFilter === "all" || price.modelId === modelFilter) &&
-      (statusFilter === "all" || price.status === statusFilter) &&
-      `${price.version} ${model?.name ?? price.modelId}`.toLowerCase().includes(search.toLowerCase());
-  });
-
-  const edit = (price: AdminPrice) => {
-    setEditing(price.id);
-    setDraft({ ...price, effectiveAt: price.effectiveAt.slice(0, 10) });
-    setFormError("");
-  };
-  const updateModel = (modelId: string) => {
-    const capabilities = models.find((model) => model.id === modelId)?.capabilities ?? [];
-    setDraft({ ...draft, modelId, capability: capabilities[0] ?? "chat" });
-  };
-  const submit = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!draft.modelId) return setFormError("Select a catalogue model.");
-    if (!modelOptions.includes(draft.capability)) return setFormError("Select a capability supported by this model.");
-    if (!/^v\d+\.\d+$/.test(draft.version.trim())) return setFormError("Use a version such as v1.0.");
-    if (!Number.isFinite(draft.credits) || draft.credits <= 0) return setFormError("Price must be a positive number of credits.");
-    if (!draft.effectiveAt || !Number.isFinite(Date.parse(draft.effectiveAt))) return setFormError("Choose a valid effective date.");
-    setFormError("");
-    setPendingSave(true);
-  };
-  const save = async () => {
-    const effectiveAt = new Date(`${draft.effectiveAt}T00:00:00.000Z`).toISOString();
-    const result = await mutate(service.savePrice({ ...draft, id: editing ?? draft.id, version: draft.version.trim(), effectiveAt }, role), `Mock pricing version ${editing ? "updated" : "created"}.`);
-    if (result.ok) {
-      setEditing(null);
-      setDraft(blankPrice());
-    }
-  };
-
   return (
     <div className="space-y-5">
-      <AdminPageHeading title="Pricing versions" description="Keep synthetic rates tied to catalogue models, capabilities and explicit versions. No billing system is connected." />
-      <form onSubmit={submit} noValidate className="space-y-4 border border-border bg-card p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h3 className="text-sm font-semibold">{editing ? "Edit pricing version" : "Add a pricing version"}</h3><p className="mt-1 text-xs text-muted-foreground">A current version archives its prior current rate for that model and capability.</p></div>
-          {editing && <Button type="button" variant="outline" size="sm" onClick={() => { setEditing(null); setDraft(blankPrice()); setFormError(""); }}>Cancel edit</Button>}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <AdminField id="pricing-model" label="Catalogue model">
-            <select id="pricing-model" className={selectClassName} value={draft.modelId} onChange={(event) => updateModel(event.target.value)}>{models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</select>
-          </AdminField>
-          <AdminField id="pricing-capability" label="Capability">
-            <select id="pricing-capability" className={selectClassName} value={draft.capability} onChange={(event) => setDraft({ ...draft, capability: event.target.value as ModelCapability })}>{modelOptions.map((capability) => <option key={capability} value={capability}>{capability.replace("_", " ")}</option>)}</select>
-          </AdminField>
-          <AdminField id="pricing-version" label="Version">
-            <input id="pricing-version" className={inputClassName} value={draft.version} onChange={(event) => setDraft({ ...draft, version: event.target.value })} placeholder="v1.0" />
-          </AdminField>
-          <AdminField id="pricing-credits" label="Rate (credits)">
-            <input id="pricing-credits" className={inputClassName} type="number" inputMode="decimal" min="0.001" max="10000" step="0.001" value={draft.credits} onChange={(event) => setDraft({ ...draft, credits: Number(event.target.value) })} />
-          </AdminField>
-          <AdminField id="pricing-unit" label="Usage unit">
-            <select id="pricing-unit" className={selectClassName} value={draft.unit} onChange={(event) => setDraft({ ...draft, unit: event.target.value as PriceUnit })}>{(["1K tokens", "minute", "image", "request"] as PriceUnit[]).map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select>
-          </AdminField>
-          <AdminField id="pricing-status" label="Version status">
-            <select id="pricing-status" className={selectClassName} value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value as AdminPrice["status"] })}><option value="current">Current</option><option value="scheduled">Scheduled</option><option value="archived">Archived</option></select>
-          </AdminField>
-          <AdminField id="pricing-effective-date" label="Effective date">
-            <input id="pricing-effective-date" className={inputClassName} type="date" value={draft.effectiveAt} onChange={(event) => setDraft({ ...draft, effectiveAt: event.target.value })} />
-          </AdminField>
-        </div>
-        <div className="flex flex-wrap items-center gap-3"><Button type="submit">{editing ? "Review pricing edit" : "Review pricing version"}</Button>{formError && <p role="alert" className="text-sm font-medium text-destructive">{formError}</p>}</div>
-      </form>
-
-      <section className="space-y-3">
-        <div className="flex flex-col gap-3 border border-border bg-muted/20 p-3 sm:flex-row sm:items-end">
-          <SearchBox id="pricing-search" label="Search pricing history" value={search} onChange={setSearch} placeholder="Model or version" />
-          <FilterSelect id="pricing-model-filter" label="Model" value={modelFilter} onChange={setModelFilter} options={[["all", "All models"], ...models.map((model) => [model.id, model.name] as [string, string])]} />
-          <FilterSelect id="pricing-status-filter" label="Version status" value={statusFilter} onChange={setStatusFilter} options={[["all", "All versions"], ["current", "Current"], ["scheduled", "Scheduled"], ["archived", "Archived"]]} />
-        </div>
-        {filtered.length === 0 ? <EmptyState title="No pricing versions match" description="Adjust the search or filters to view pricing records." /> : (
-          <AdminTable caption="Versioned mock model pricing" columns={["Model", "Capability", "Version", "Rate", "Status", "Effective (UTC)", "Actions"]}>
-            {filtered.map((price) => (
-              <tr key={price.id} className="border-b border-border last:border-0">
-                <td className="px-3 py-3 text-sm font-medium">{models.find((model) => model.id === price.modelId)?.name ?? price.modelId}</td>
-                <td className="px-3 py-3 text-xs capitalize">{price.capability.replace("_", " ")}</td>
-                <td className="px-3 py-3 font-mono text-xs">{price.version}</td>
-                <td className="px-3 py-3 text-sm tabular-nums">{formatAdminNumber(price.credits, 3)} credits / {price.unit}</td>
-                <td className="px-3 py-3"><StatusBadge>{price.status}</StatusBadge></td>
-                <td className="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{formatAdminTimestamp(price.effectiveAt)}</td>
-                <td className="px-3 py-3"><Button type="button" variant="outline" size="sm" onClick={() => edit(price)}>Edit</Button></td>
-              </tr>
-            ))}
-          </AdminTable>
-        )}
-      </section>
-      <AdminConfirmation open={pendingSave} title={`${editing ? "Save" : "Create"} pricing version ${draft.version}?`} description="Confirm to change the versioned local price catalogue. This does not alter billing or charge an account." confirmLabel="Confirm pricing change" onCancel={() => setPendingSave(false)} onConfirm={save} />
+      <AdminPageHeading
+        title="Model roles"
+        description="Read-only preview of the 4 hardcoded model roles (Voice, LLM via Superlinked Serverless, Image Generation, and Image Edit) configured via environment variables."
+      />
+      <div className="grid gap-3 md:grid-cols-2">
+        {MOCK_MODEL_ROLES.map((item) => (
+          <article key={item.id} className="space-y-3 border border-border bg-card p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold">{item.role}</h3>
+                <p className="font-mono text-xs text-muted-foreground">{item.id} · {item.modelName}</p>
+              </div>
+              <StatusBadge>{item.status}</StatusBadge>
+            </div>
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+              <div>
+                <p className="text-muted-foreground">Provider type</p>
+                <p className="mt-0.5 font-medium">{item.providerType}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Capabilities</p>
+                <p className="mt-0.5 capitalize">{item.capabilities.join(", ")}</p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-muted-foreground">Environment variables</p>
+                <code className="mt-0.5 block break-all text-foreground">{item.envBaseUrl}, {item.envApiKey}</code>
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
     </div>
   );
-}
-
-export function AdminPricing() {
-  const prices = useAdminData("pricing");
-  const models = useAdminData("models");
-  return <AdminDataBoundary query={prices} label="mock pricing" emptyTitle="No price fixtures" emptyDescription="The selected mock data scenario contains no pricing history.">{(priceItems) => <AdminDataBoundary query={models} label="pricing model links" emptyTitle="No catalogue models" emptyDescription="Add a catalogue model before configuring pricing.">{(modelItems) => <PricingDirectory prices={priceItems} models={modelItems} />}</AdminDataBoundary>}</AdminDataBoundary>;
 }
 
 function CreditTools({ users }: { users: import("@/lib/admin-mock").AdminUser[] }) {
@@ -848,14 +587,12 @@ export function AdminAudit() {
   return <AdminDataBoundary query={query} label="mock audit history" emptyTitle="No audit events" emptyDescription="Fixture and confirmed mock changes will appear here.">{(entries) => <AuditDirectory entries={entries} />}</AdminDataBoundary>;
 }
 
-export type AdminSection = "users" | "providers" | "models" | "pricing" | "credits" | "usage" | "traces" | "settings" | "audit";
+export type AdminSection = "users" | "models" | "credits" | "usage" | "traces" | "settings" | "audit";
 
 export function AdminSectionContent({ section }: { section: string }) {
   switch (section as AdminSection) {
     case "users": return <AdminUsers />;
-    case "providers": return <AdminProviders />;
     case "models": return <AdminModels />;
-    case "pricing": return <AdminPricing />;
     case "credits": return <AdminCredits />;
     case "usage": return <AdminUsage />;
     case "traces": return <AdminTraces />;

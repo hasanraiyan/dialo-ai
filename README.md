@@ -11,7 +11,8 @@ Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android'
 ```text
 dialo/
 ├── android-companion/   # Android application (Gradle / Kotlin / Jetpack Compose)
-├── backend/             # Reserved for backend services
+├── backend/             # Dialo Cloud FastAPI backend (4-role AI gateway, auth, credits, admin)
+├── website/             # Admin & web dashboard (Next.js)
 └── LICENSE              # Apache License 2.0
 ```
 
@@ -115,6 +116,28 @@ Release builds read signing configuration from environment variables when `ANDRO
 Optional version overrides via Gradle properties or environment variables:
 - `versionCode` / `ANDROID_VERSION_CODE`
 - `versionName` / `ANDROID_VERSION_NAME`
+
+---
+
+## Backend AI Gateway & Superlinked Serverless
+
+For the hackathon, the `backend/` AI gateway uses a simplified **4-role model configuration** defined in `backend/app/core/models.py`, with **Superlinked Serverless** ([https://superlinked.com/serverless](https://superlinked.com/serverless)) powering the DeepSeek LLM inference endpoint.
+
+Each of the 4 roles has its model name and provider type (`gemini`, `openai`, or `openai-compatible`) hardcoded in `backend/app/core/models.py`, and reads its Base URL and API Key from 8 environment variables (see `backend/.env.example`):
+
+| Role | Provider Type | Base URL Env Var | API Key Env Var | Default / Hackathon Endpoint |
+| --- | --- | --- | --- | --- |
+| **Voice** | `gemini` | `DIALO_VOICE_BASE_URL` | `DIALO_VOICE_API_KEY` | Gemini Live WebSocket endpoint |
+| **LLM (DeepSeek)** | `openai-compatible` | `DIALO_LLM_BASE_URL` | `DIALO_LLM_API_KEY` | [Superlinked Serverless](https://superlinked.com/serverless) (`https://api.superlinked.com/v1`, model `deepseek-ai/DeepSeek-V4.1-Flash-1017`) |
+| **Image Generation** | `openai` | `DIALO_IMAGE_GEN_BASE_URL` | `DIALO_IMAGE_GEN_API_KEY` | `https://api.openai.com/v1` |
+| **Image Edit** | `openai` | `DIALO_IMAGE_EDIT_BASE_URL` | `DIALO_IMAGE_EDIT_API_KEY` | `https://api.openai.com/v1` |
+
+To list available models from your configured `DIALO_LLM_BASE_URL` (e.g. to verify the exact DeepSeek model ID on Superlinked Serverless once `DIALO_LLM_API_KEY` is set in `backend/.env`):
+
+```bash
+cd backend
+python -m app.core.models
+```
 
 ---
 

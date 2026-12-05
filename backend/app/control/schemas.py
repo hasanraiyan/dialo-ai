@@ -1,14 +1,13 @@
 from datetime import datetime
 from decimal import Decimal
 from re import fullmatch
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
-    SecretStr,
     StrictBool,
     StrictInt,
     StringConstraints,
@@ -20,15 +19,10 @@ from app.auth.types import AccountStatus, Role
 from app.catalogue.schemas import (
     Capability,
     Input,
-    ModelConfig,
-    Name,
-    PricingInput,
-    ProviderConfig,
-    PublicID,
-    UpstreamID,
     UsageUnit,
 )
 from app.control.policy import Flags, Policy, Settings, StarterSettings
+from app.core.models import ProviderType, RoleId
 from app.credits.config import MAX_SUBUNITS, MAX_UNITS
 
 
@@ -53,103 +47,19 @@ class RoleChange(Reason):
     role: Role
 
 
-class ProviderWrite(Reason):
-    config: ProviderConfig
-
-
-class ProviderView(BaseModel):
+class RoleModelView(BaseModel):
     id: str
-    adapter: str
-    display_name: str
-    enabled: bool
-
-    base_url: str | None
-    live_url: str | None
-    capabilities: list[Capability]
-    credential_status: Literal["ready", "missing"]
-
-
-Priority = Annotated[int, Field(strict=True, ge=0, le=1000)]
-KeyQuota = Annotated[int, Field(strict=True, ge=1, le=100_000)]
-WriteOnlyKey = Annotated[SecretStr, Field(min_length=8, max_length=4096, repr=False)]
-
-
-class CredentialRotate(Reason):
-    key: WriteOnlyKey
-
-
-class CredentialCreate(CredentialRotate):
-    label: Name
-    priority: Priority = 100
-    enabled: StrictBool = True
-    requests_per_minute: KeyQuota | None = None
-
-
-class CredentialUpdate(Reason):
-    label: Name | None = None
-    priority: Priority | None = None
-    enabled: StrictBool | None = None
-    requests_per_minute: KeyQuota | None = None
-
-
-class CredentialView(BaseModel):
-    id: UUID
-    label: str
-    priority: int
-    enabled: bool
-    revoked: bool
-    masked: str
-    cooldown_until: datetime | None
-    requests_per_minute: int | None
-    cleanup_pending: bool
-
-
-class DiscoverModels(Input):
-    cursor: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
-    limit: int = Field(default=50, ge=1, le=100, strict=True)
-
-
-class ImportModel(Input):
-    id: PublicID
-    upstream_id: UpstreamID
-    display_name: Name
-
-
-class ImportModels(Reason):
-    models: list[ImportModel] = Field(min_length=1, max_length=50)
-
-
-class ModelTest(Reason):
-    authorize_cost: Literal[True]
-    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
-    max_output_tokens: int = Field(default=64, ge=1, le=128, strict=True)
-
-
-class ModelTestView(BaseModel):
-    inference_id: UUID
-    status: Literal["ok", "failed"]
-    usage: dict[UsageUnit, int]
-
-
-class ModelWrite(Reason):
-    provider_id: PublicID
-    config: ModelConfig
-
-
-class ModelView(ModelConfig):
-    id: str
+    role: RoleId
     provider_id: str
-
-
-class PricingWrite(Reason):
-    pricing: PricingInput
-
-
-class PricingView(PricingInput):
-    id: UUID
-    model_id: str
-    version: int
-    effective_at: datetime
+    display_name: str
+    model_name: str
+    provider_type: ProviderType
+    capabilities: list[Capability]
+    base_url: str | None
+    configured: bool
+    api_key_configured: bool
+    env_base_url: str
+    env_api_key: str
 
 
 def parse_microcredit_string(value: object) -> object:

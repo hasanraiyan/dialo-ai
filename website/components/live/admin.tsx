@@ -7,26 +7,32 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { credits, queryString } from "@/lib/live-api";
 import { BillingPolicy } from "./billing-policy";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
 import { Operation } from "./operation";
-import { Providers, type ManagedProvider } from "./provider-management";
 import { useSession } from "./session";
 import { TraceDirectory } from "./traces";
 
 interface User {
   id: string; email: string | null; display_name: string | null; role: string; status: string; created_at: string;
 }
-interface Model {
-  id: string; provider_id: string; upstream_id: string; display_name: string;
-  capabilities: string[]; limits: Record<string, number | null>; enabled: boolean; published: boolean;
-}
-interface Pricing {
-  id: string; version: number; effective_at: string;
-  rates: Record<string, { credits_per_unit: string; provider_cost_usd: string; markup_multiplier: string }>;
+export interface RoleModelView {
+  id: string;
+  role: string;
+  provider_id: string;
+  display_name: string;
+  model_name: string;
+  provider_type: "gemini" | "openai" | "openai-compatible";
+  capabilities: string[];
+  base_url: string | null;
+  configured: boolean;
+  api_key_configured: boolean;
+  env_base_url: string;
+  env_api_key: string;
 }
 interface Ledger {
   id: string; kind: string; amount: string; actor_id: string | null; reason: string | null; created_at: string;
@@ -49,7 +55,11 @@ const capabilityLabels: Record<string, string> = {
   chat_structured_output: "Structured chat output", live: "Live voice", live_audio_input: "Live audio input",
   live_audio_output: "Live audio output", image: "Image generation", image_edit: "Image editing",
 };
-const limits = ["max_input_tokens", "max_output_tokens", "max_images", "image_input_token_ceiling", "max_session_seconds"];
+const providerTypeLabels: Record<RoleModelView["provider_type"], string> = {
+  gemini: "Gemini",
+  openai: "OpenAI",
+  "openai-compatible": "OpenAI-compatible",
+};
 const roles = ["user", "admin", "super_admin"];
 const segment = encodeURIComponent;
 const panelClass = "min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5";
@@ -70,16 +80,6 @@ function exactMicrocredits(value: string, allowDeduction: boolean) {
     throw new TypeError("Enter a whole microcredit amount within the permitted range.");
   }
   return BigInt(value).toString();
-}
-
-function text(value: string) {
-  if (!value.trim()) throw new TypeError("Complete the required fields.");
-  return value.trim();
-}
-
-function decimal(value: string) {
-  if (!/^\d+(?:\.\d+)?$/.test(value)) throw new TypeError("Enter a non-negative decimal.");
-  return value;
 }
 
 function Search({ fields, submit }: { fields: string[]; submit: (values: Record<string, string>) => void }) {
@@ -153,173 +153,62 @@ function UserActions({ user, close, change, allowed, canChangeRole }: {
   </section>;
 }
 
-function Models({ revision, reload }: { revision: number; reload: () => void }) {
-  const [selected, setSelected] = useState<string | null>();
-  const [pricing, setPricing] = useState(false);
-  const select = (id: string | null | undefined) => { setSelected(id); setPricing(false); };
+function Models({ revision }: { revision: number }) {
+  const [selected, setSelected] = useState<string>();
   return <>
-    <Button onClick={() => select(null)}>Add model</Button>
-    <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
-      event.preventDefault();
-      const id = String(new FormData(event.currentTarget).get("model_id") ?? "").trim();
-      if (id) select(id);
-    }}>
-      <label className="block text-sm">Public model ID<Input name="model_id" maxLength={80} required /></label>
-      <Button variant="outline" type="submit">Open model</Button>
-    </form>
-    {selected === null && <ModelEditor key="new" model={null} close={() => select(undefined)} saved={(id) => { select(id); reload(); }} />}
-    <Records<Model> path="/admin/models" revision={revision} rowKey={(item) => item.id}
-      columns={["Model", "ID", "Provider", "Capabilities", "Status", "Action"]}
-      row={(item) => [item.display_name, item.id, item.provider_id,
-        item.capabilities.map((capability) => capabilityLabels[capability] ?? label(capability)).join(", ") || "Unconfigured",
-        `${item.enabled ? "Enabled" : "Disabled"} · ${item.published ? "Published" : "Unpublished"}`,
-        <Button key="action" variant="outline" onClick={() => select(item.id)}>Configure</Button>]} />
-    {selected && <Data<Model> path={"/admin/models/" + segment(selected)} revision={revision}>
-      {(model) => <>
-        <ModelEditor key={model.id + revision} model={model} close={() => select(undefined)} saved={reload} />
-        <Button variant="outline" onClick={() => setPricing((value) => !value)}>{pricing ? "Hide pricing" : "Manage pricing"}</Button>
-        {pricing && <PricingEditor key={model.id + revision} model={model.id} revision={revision} reload={reload} />}
-        {model.capabilities.includes("chat") && <ModelTest key={model.id} model={model} />}
-      </>}
-    </Data>}
-  </>;
-}
-
-function ModelCapabilities({ provider, capabilities, change }: {
-  provider: string; capabilities: string[]; change: (value: string[]) => void;
-}) {
-  if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(provider)) return <p className="text-sm text-muted-foreground">Enter a provider ID to configure its supported capabilities.</p>;
-  return <Data<ManagedProvider> path={"/admin/providers/" + segment(provider)}>
-    {(value) => <fieldset className="grid min-w-0 gap-1 sm:grid-cols-2">
-      <legend className="mb-2 font-medium">Capabilities</legend>
-      {[...new Set([...value.capabilities, ...capabilities])].map((capability) => <FieldLabel key={capability} className="min-h-10">
-        <Checkbox checked={capabilities.includes(capability)} onCheckedChange={(checked) =>
-          change(checked ? [...capabilities, capability] : capabilities.filter((item) => item !== capability))} />
-        {capabilityLabels[capability] ?? label(capability)}
-      </FieldLabel>)}
-    </fieldset>}
-  </Data>;
-}
-
-function ModelEditor({ model, saved, close }: { model: Model | null; saved: (id: string) => void; close: () => void }) {
-  const { api } = useSession();
-  const [id, setId] = useState(model?.id ?? "");
-  const [provider, setProvider] = useState(model?.provider_id ?? "");
-  const [upstream, setUpstream] = useState(model?.upstream_id ?? "");
-  const [name, setName] = useState(model?.display_name ?? "");
-  const [enabled, setEnabled] = useState(model?.enabled ?? false);
-  const [published, setPublished] = useState(model?.published ?? false);
-  const [caps, setCaps] = useState(model?.capabilities ?? []);
-  const [bounds, setBounds] = useState(Object.fromEntries(limits.map((key) => [key, String(model?.limits[key] ?? "")])));
-  return <section className={panelClass} aria-label="Model configuration">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-semibold [overflow-wrap:anywhere]">{model ? model.display_name : "New model"}</h2>
-      <Button variant="ghost" onClick={close}>Close model</Button>
-    </div>
-    {!model && <EditorField name="Model ID" value={id} change={setId} />}
-    {model ? <Fields values={{ "Public model ID": model.id, Provider: model.provider_id, "Upstream model ID": model.upstream_id }} /> :
-      <div className="grid gap-3 sm:grid-cols-2">
-        <EditorField name="Provider ID" value={provider} change={(value) => { setProvider(value); setCaps([]); }} />
-        <EditorField name="Upstream model ID" value={upstream} change={setUpstream} />
+    <p className="text-sm text-muted-foreground">
+      Dialo uses 4 hardcoded model roles (Voice, LLM via{" "}
+      <a href="https://superlinked.com/serverless" target="_blank" rel="noreferrer" className="underline underline-offset-4">
+        Superlinked Serverless
+      </a>
+      , Image Generation, and Image Edit). Endpoints and API keys are configured via backend environment variables.
+    </p>
+    <Data<RoleModelView[]> path="/admin/models" revision={revision}>
+      {(items) => <div className="grid gap-4 md:grid-cols-2">
+        {items.map((item) => <article key={item.id} className={panelClass}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="font-semibold [overflow-wrap:anywhere]">{item.display_name}</h2>
+              <p className="font-mono text-xs text-muted-foreground">{item.role} · {item.model_name}</p>
+            </div>
+            <Badge
+              variant="outline"
+              className={item.configured ? "border-success/50 bg-success/10 text-success" : "border-warning/60 bg-warning/15 text-warning-foreground"}
+            >
+              {item.configured ? "Configured" : "Missing env vars"}
+            </Badge>
+          </div>
+          <Fields values={{
+            Provider: providerTypeLabels[item.provider_type] ?? item.provider_type,
+            Capabilities: item.capabilities.map((capability) => capabilityLabels[capability] ?? label(capability)).join(", ") || "None",
+            "Base URL": item.base_url ?? "Not set",
+            "API key": item.api_key_configured ? "Configured via env" : "Missing",
+            "Env vars": `${item.env_base_url}, ${item.env_api_key}`,
+          }} />
+          <Button variant="outline" size="sm" onClick={() => setSelected(selected === item.id ? undefined : item.id)}>
+            {selected === item.id ? "Hide details" : "Inspect role"}
+          </Button>
+        </article>)}
       </div>}
-    <EditorField name="Display name" value={name} change={setName} />
-    <ModelCapabilities provider={provider.trim()} capabilities={caps} change={setCaps} />
-    <fieldset>
-      <legend className="mb-2 font-medium">Request limits</legend>
-      <EditFields values={bounds} change={(key, value) => setBounds({ ...bounds, [key]: value })} />
-    </fieldset>
-    {model && <fieldset className="flex min-w-0 flex-wrap gap-x-4">
-      <legend className="mb-2 font-medium">Availability</legend>
-      <FieldLabel className="min-h-10"><Checkbox checked={enabled} onCheckedChange={(checked) => {
-        setEnabled(checked); if (!checked) setPublished(false);
-      }} /> Enable model</FieldLabel>
-      <FieldLabel className="min-h-10"><Checkbox checked={published} disabled={!enabled}
-        onCheckedChange={setPublished} /> Publish to user catalogue</FieldLabel>
-    </fieldset>}
-    <p className="text-sm text-muted-foreground">Set capability limits and publish pricing before making the model publicly available.</p>
-    <Operation reason label="Save model" description="Apply this model configuration to the managed catalogue."
-      run={async (reason) => {
-        if (enabled && !caps.length) throw new TypeError("Select at least one capability to enable the model.");
-        const identifier = text(id);
-        await api.request("/admin/models/" + segment(identifier), { method: "PUT", body: { reason, provider_id: text(provider), config: {
-          upstream_id: text(upstream), display_name: text(name), enabled, published, capabilities: caps,
-          limits: Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, value ? integer(value, 1) : null])),
-        } } });
-        saved(identifier);
-      }} />
-    {model?.enabled && <Operation reason destructive label="Disable model" description="Disable the model for new managed requests."
-      run={async (reason) => {
-        await api.request("/admin/models/" + segment(model.id), { method: "DELETE", body: { reason } });
-        saved(model.id);
-      }} />}
-  </section>;
-}
-
-function ModelTest({ model }: { model: Model }) {
-  const { api } = useSession();
-  const [prompt, setPrompt] = useState("");
-  const [maximum, setMaximum] = useState(String(Math.min(64, model.limits.max_output_tokens ?? 64)));
-  const [result, setResult] = useState<{ status: string; inference_id: string; usage: Record<string, number> | null }>();
-  return <section className={panelClass}>
-    <h2 className="font-semibold">Test chat inference</h2>
-    <p className="text-sm text-muted-foreground">Run one bounded chat request against this model. The request uses configured pricing, credits, and spend limits.</p>
-    <Operation reason label="Run test inference" submitDisabled={!prompt.trim()}
-      description="Authorize the cost of a chat request using this model and your account’s credits."
-      run={async (reason) => {
-        const count = integer(maximum, 1);
-        if (count > Math.min(128, model.limits.max_output_tokens ?? 128)) throw new TypeError("Use an output limit within the model’s limit and at most 128 tokens.");
-        setResult(undefined);
-        setResult(await api.request("/admin/models/" + segment(model.id) + "/test", { method: "POST", body: {
-          reason, authorize_cost: true, prompt: text(prompt), max_output_tokens: count,
-        } }));
-        setPrompt("");
-      }}>
-      <label className="block text-sm">Test prompt<Input value={prompt} maxLength={1000} onChange={(event) => setPrompt(event.target.value)} /></label>
-      <EditorField name="Test output token limit" value={maximum} change={setMaximum} />
-    </Operation>
-    {result && <div role="status"><Fields values={{ Status: result.status, "Inference ID": result.inference_id, Usage: metrics(result.usage) }} /></div>}
-  </section>;
-}
-
-function PricingPanel({ revision, reload }: { revision: number; reload: () => void }) {
-  const [model, setModel] = useState("");
-  return <>
-    <Search fields={["model_id"]} submit={(values) => setModel(values.model_id)} />
-    {model && <PricingEditor key={model + revision} model={model} revision={revision} reload={reload} />}
-  </>;
-}
-
-function PricingEditor({ model, revision, reload }: { model: string; revision: number; reload: () => void }) {
-  const { api } = useSession();
-  const [entries, setEntries] = useState<Pricing["rates"]>({});
-  const path = "/admin/models/" + segment(model) + "/pricing";
-  return <>
-    <Records<Pricing> path={path} revision={revision} rowKey={(item) => item.id}
-      columns={["Version", "Effective date", "Credit rates", "Provider rates", "Markup"]}
-      row={(item) => [item.version, date(item.effective_at),
-        metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.credits_per_unit]))),
-        metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.provider_cost_usd])), " USD"),
-        metrics(Object.fromEntries(Object.entries(item.rates).map(([unit, rate]) => [unit, rate.markup_multiplier])))]} />
-    <fieldset className={panelClass}><legend className="px-1 font-medium">New immutable pricing version</legend>
-      {units.map((unit) => <div key={unit}>
-        <FieldLabel className="min-h-10 capitalize"><Checkbox checked={unit in entries} onCheckedChange={(checked) => {
-          const next = { ...entries };
-          if (checked) next[unit] = { credits_per_unit: "", provider_cost_usd: "", markup_multiplier: "" };
-          else delete next[unit];
-          setEntries(next);
-        }} /> {label(unit)}</FieldLabel>
-        {entries[unit] && <div className="space-y-2" role="group" aria-label={label(unit) + " rates"}>
-          <EditFields values={entries[unit]} change={(key, value) => setEntries({ ...entries, [unit]: { ...entries[unit], [key]: value } })} />
-        </div>}
-      </div>)}
-      <Operation reason disabled={!Object.keys(entries).length} label="Publish pricing version"
-        description="Publish a new effective pricing version. Existing requests keep their pinned version."
-        run={async (reason) => {
-          for (const rate of Object.values(entries)) Object.values(rate).forEach(decimal);
-          await api.request(path, { method: "POST", body: { reason, pricing: { rates: entries } } });
-          reload();
+    </Data>
+    {selected && <Data<RoleModelView> path={"/admin/models/" + segment(selected)} revision={revision}>
+      {(model) => <section className={panelClass} aria-label="Role configuration details">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold [overflow-wrap:anywhere]">{model.display_name}</h2>
+          <Button variant="ghost" onClick={() => setSelected(undefined)}>Close</Button>
+        </div>
+        <Fields values={{
+          ID: model.id,
+          Role: model.role,
+          "Model name": model.model_name,
+          "Provider type": providerTypeLabels[model.provider_type] ?? model.provider_type,
+          "Base URL": model.base_url ?? "Not set",
+          "API key": model.api_key_configured ? "Configured" : "Missing",
+          "Base URL env var": model.env_base_url,
+          "API key env var": model.env_api_key,
         }} />
-    </fieldset>
+      </section>}
+    </Data>}
   </>;
 }
 
@@ -459,13 +348,11 @@ export function LiveAdmin({ section }: { section: string }) {
   const sections: Record<string, { title: string; description?: string; content: ReactNode }> = {
     overview: { title: "Operations overview", content: <Overview revision={revision} /> },
     users: { title: "Accounts", content: <Users {...{ revision, reload }} /> },
-    providers: {
-      title: "Providers",
-      description: "Manage upstream LLM providers, write-only API credentials, and model discovery.",
-      content: <Providers {...{ revision, reload }} />,
+    models: {
+      title: "Model roles",
+      description: "Read-only status for the 4 hardcoded model roles configured via environment variables.",
+      content: <Models revision={revision} />,
     },
-    models: { title: "Model catalogue", content: <Models {...{ revision, reload }} /> },
-    pricing: { title: "Versioned model pricing", content: <PricingPanel {...{ revision, reload }} /> },
     credits: { title: "Credits and reconciliation", content: <CreditsPanel {...{ revision, reload }} /> },
     usage: { title: "Usage and spend", content: <AdminUsage {...{ revision, reload }} /> },
     settings: { title: "Settings and flags", content: <SettingsPanel revision={revision} reload={refresh} /> },

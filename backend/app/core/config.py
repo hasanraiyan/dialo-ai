@@ -19,6 +19,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.auth.settings import AuthSettings
+from app.core.models import RoleId
 from app.credits.config import CreditSettings
 
 Environment = Literal["local", "test", "production"]
@@ -67,9 +68,28 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=3, ge=1, le=50)
     db_pool_overflow: int = Field(default=0, ge=0, le=50)
     db_pool_timeout: float = Field(default=3, gt=0, le=60)
-    provider_encryption_key: SecretStr | None = Field(default=None, validate_default=True)
+    provider_encryption_key: SecretStr | None = Field(default=None)
     provider_encryption_key_version: int = Field(default=1, ge=1, le=2_147_483_647)
     provider_encryption_other_keys: SecretStr | None = None
+
+    # 4 hardcoded model roles x 2 env vars (Base URL + API Key).
+    # LLM uses DeepSeek via Superlinked Serverless (https://superlinked.com/serverless).
+    voice_base_url: str | None = None
+    voice_api_key: SecretStr | None = Field(default=None, repr=False)
+    llm_base_url: str | None = None
+    llm_api_key: SecretStr | None = Field(default=None, repr=False)
+    image_gen_base_url: str | None = None
+    image_gen_api_key: SecretStr | None = Field(default=None, repr=False)
+    image_edit_base_url: str | None = None
+    image_edit_api_key: SecretStr | None = Field(default=None, repr=False)
+
+    @field_validator("voice_base_url", "llm_base_url", "image_gen_base_url", "image_edit_base_url")
+    @classmethod
+    def normalize_role_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().rstrip("/")
+        return cleaned or None
 
     @field_validator("provider_encryption_key")
     @classmethod
@@ -77,11 +97,18 @@ class Settings(BaseSettings):
         cls, value: SecretStr | None, info: ValidationInfo
     ) -> SecretStr | None:
         if value is None:
-            if info.data.get("environment") != "test":
-                raise ValueError("DIALO_PROVIDER_ENCRYPTION_KEY is required.")
             return None
         decode_provider_key(value.get_secret_value())
         return value
+
+    def role_credentials(self, role: RoleId) -> tuple[str | None, SecretStr | None]:
+        mapping: dict[RoleId, tuple[str | None, SecretStr | None]] = {
+            "voice": (self.voice_base_url, self.voice_api_key),
+            "llm": (self.llm_base_url, self.llm_api_key),
+            "image_gen": (self.image_gen_base_url, self.image_gen_api_key),
+            "image_edit": (self.image_edit_base_url, self.image_edit_api_key),
+        }
+        return mapping[role]
 
     live_idle_timeout_seconds: int = Field(default=45, ge=1, le=120)
     image_timeout_seconds: int = Field(default=120, ge=1, le=180)

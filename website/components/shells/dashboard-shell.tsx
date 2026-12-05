@@ -4,8 +4,8 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Activity, ArrowDownUp, AudioLines, Banknote, Box, CircleUserRound, CreditCard,
-  FileClock, Flag, LayoutGrid, LogIn, Menu, MessagesSquare, Monitor, Network,
+  Activity, ArrowDownUp, AudioLines, Box, CircleUserRound, CreditCard,
+  FileClock, Flag, LayoutGrid, LogIn, Menu, MessagesSquare, Monitor,
   Settings2, Shield, Users,
   type LucideIcon,
 } from "lucide-react";
@@ -46,9 +46,7 @@ const DASHBOARD_ICONS: Record<string, LucideIcon> = {
   "/dashboard/sign-in": LogIn,
   "/admin": LayoutGrid,
   "/admin/users": Users,
-  "/admin/providers": Network,
   "/admin/models": Box,
-  "/admin/pricing": Banknote,
   "/admin/credits": CreditCard,
   "/admin/usage": Activity,
   "/admin/traces": AudioLines,

@@ -5,26 +5,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.http import Auth, Current, Db, check_transport, no_store, require_role
 from app.auth.models import DeviceSession, User
 from app.auth.service import Principal, lock_active_principal
 from app.auth.types import AccountStatus, Client, Role
-from app.catalogue.adapters import ProviderError
-from app.catalogue.discovery import DiscoveryPage, discover
-from app.catalogue.models import Model, PricingVersion, Provider, ProviderCredential
-from app.catalogue.schemas import (
-    Capability,
-    ModelConfig,
-    PublicID,
-    RequestLimits,
-)
-from app.catalogue.secrets import CredentialUnavailable, valid_key
-from app.catalogue.service import Catalogue, CatalogueAdmin, ModelUnavailable
-from app.chat.schemas import Completion, Turn
-from app.chat.service import prepare
+from app.catalogue.models import Provider
+from app.catalogue.schemas import PublicID
 from app.control.audit import audit
 from app.control.models import AuditEvent, RuntimeConfig
 from app.control.policy import Policy, PolicyUnavailable, current_policy, policy_from_row
@@ -33,26 +22,13 @@ from app.control.schemas import (
     AdminPolicy,
     AuditView,
     ClientConfig,
-    CredentialCreate,
-    CredentialRotate,
-    CredentialUpdate,
-    CredentialView,
-    DiscoverModels,
     FlagsWrite,
-    ImportModels,
     LedgerView,
-    ModelTest,
-    ModelTestView,
-    ModelView,
-    ModelWrite,
     Overview,
-    PricingView,
-    PricingWrite,
-    ProviderView,
-    ProviderWrite,
     Reason,
     Reconciliation,
     RoleChange,
+    RoleModelView,
     SettingsWrite,
     Settlement,
     SpendView,
@@ -61,8 +37,9 @@ from app.control.schemas import (
     UsageView,
     UserView,
 )
+from app.core.config import Settings
 from app.core.errors import ErrorEnvelope
-from app.core.identifiers import new_uuid7
+from app.core.models import MODEL_ROLES, ROLE_BY_ID, ModelRoleConfig
 from app.credits.models import Budget, CreditTransaction, Reservation, Wallet
 from app.credits.service import Credits
 from app.credits.wallet import CreditError, adjust, configure_starter
@@ -290,603 +267,39 @@ async def change_role(
     return UserView.model_validate(target, from_attributes=True)
 
 
-def provider_view(catalogue: Catalogue, row: Provider, ready: bool) -> ProviderView:
-    adapter = catalogue.adapters.get(row.adapter)
-    capabilities = set(adapter.capabilities) if adapter else set()
-    if row.live_url is None:
-        capabilities -= {Capability.LIVE, Capability.LIVE_AUDIO_INPUT, Capability.LIVE_AUDIO_OUTPUT}
-    return ProviderView(
-        id=row.id,
-        display_name=row.display_name,
-        adapter=row.adapter,
-        enabled=row.enabled,
-        base_url=row.base_url,
-        live_url=row.live_url,
-        capabilities=sorted(capabilities),
-        credential_status="ready" if ready else "missing",
+def role_model_view(role: ModelRoleConfig, settings: Settings | None) -> RoleModelView:
+    base_url, api_key = settings.role_credentials(role.role) if settings else (None, None)
+    api_key_configured = api_key is not None and bool(api_key.get_secret_value().strip())
+    configured = bool(base_url and api_key_configured)
+    return RoleModelView(
+        id=role.id,
+        role=role.role,
+        provider_id=role.provider_id,
+        display_name=role.display_name,
+        model_name=role.model_name,
+        provider_type=role.provider_type,
+        capabilities=sorted(role.capabilities),
+        base_url=base_url,
+        configured=configured,
+        api_key_configured=api_key_configured,
+        env_base_url=role.env_base_url,
+        env_api_key=role.env_api_key,
     )
-
-
-@router.get("/providers")
-async def providers(
-    request: Request,
-    actor: Operator,
-    db: Db,
-    limit: Size = 50,
-    offset: Offset = 0,
-) -> list[ProviderView]:
-    catalogue: Catalogue = request.app.state.catalogue
-    eligible = catalogue.eligible(Provider.id, Provider.endpoint_revision).correlate(Provider)
-    rows = await db.execute(
-        select(Provider, eligible.exists()).order_by(Provider.id).offset(offset).limit(limit)
-    )
-    return [provider_view(catalogue, row, ready) for row, ready in rows]
-
-
-async def find_provider(db: AsyncSession, provider_id: str, *, lock: bool = False) -> Provider:
-    row = await db.get(Provider, provider_id, with_for_update=lock)
-    if row is None:
-        raise HTTPException(404)
-    return row
-
-
-@router.get("/providers/{provider_id}")
-async def provider(
-    provider_id: PublicID, request: Request, actor: Operator, db: Db
-) -> ProviderView:
-    catalogue: Catalogue = request.app.state.catalogue
-    row = await find_provider(db, provider_id)
-    ready = await db.scalar(select(catalogue.eligible(row.id, row.endpoint_revision).exists()))
-    return provider_view(catalogue, row, bool(ready))
-
-
-@router.put("/providers/{provider_id}")
-async def configure_provider(
-    provider_id: PublicID,
-    body: ProviderWrite,
-    request: Request,
-    actor: SuperAdmin,
-    db: Db,
-) -> ProviderView:
-    await lock_actor(db, actor, super_admin=True)
-    service: CatalogueAdmin = request.app.state.catalogue_admin
-    before = await db.get(Provider, provider_id, with_for_update=True)
-    previous = (
-        {"enabled": before.enabled, "display_name": redact(before.display_name)} if before else None
-    )
-    endpoint_changed = before is None or (before.base_url, before.live_url) != (
-        body.config.base_url,
-        body.config.live_url,
-    )
-    try:
-        await service.configure_provider(db, actor, provider_id, body.config)
-    except PermissionError:
-        raise HTTPException(403) from None
-    except (ValueError, CredentialUnavailable):
-        raise HTTPException(422, detail="invalid_provider_configuration") from None
-    except IntegrityError:
-        raise HTTPException(409, detail="provider_conflict") from None
-    record(
-        db,
-        request,
-        actor,
-        "provider.configure",
-        provider_id,
-        body.reason,
-        {
-            "before": previous,
-            "enabled": body.config.enabled,
-            "display_name": redact(body.config.display_name),
-            "endpoint_changed": endpoint_changed,
-        },
-    )
-    await db.commit()
-    return await provider(provider_id, request, actor, db)
-
-
-def credential_view(row: ProviderCredential) -> CredentialView:
-    return CredentialView(
-        id=row.id,
-        label=row.label,
-        priority=row.priority,
-        enabled=row.enabled,
-        revoked=row.revoked_at is not None,
-        masked="•••• " + row.id.hex[-8:],
-        cooldown_until=row.cooldown_until,
-        requests_per_minute=row.requests_per_minute,
-        cleanup_pending=bool(row.retired_refs or (row.revoked_at is not None and row.secret_ref)),
-    )
-
-
-async def find_credential(
-    db: AsyncSession,
-    actor: Principal,
-    provider_id: str,
-    credential_id: UUID,
-) -> ProviderCredential:
-    await lock_actor(db, actor, super_admin=True)
-    await find_provider(db, provider_id, lock=True)
-    row = await db.get(ProviderCredential, credential_id, with_for_update=True)
-    if row is None or row.provider_id != provider_id:
-        raise HTTPException(404)
-    return row
-
-
-@router.get("/providers/{provider_id}/credentials")
-async def provider_credentials(
-    provider_id: PublicID,
-    actor: SuperAdmin,
-    db: Db,
-    limit: Size = 50,
-    offset: Offset = 0,
-) -> list[CredentialView]:
-    await find_provider(db, provider_id)
-    rows = await db.scalars(
-        select(ProviderCredential)
-        .where(ProviderCredential.provider_id == provider_id)
-        .order_by(ProviderCredential.priority, ProviderCredential.id)
-        .offset(offset)
-        .limit(limit)
-    )
-    return [credential_view(row) for row in rows]
-
-
-@router.post("/providers/{provider_id}/credentials", status_code=201)
-async def create_credential(
-    provider_id: PublicID,
-    body: CredentialCreate,
-    request: Request,
-    actor: SuperAdmin,
-    db: Db,
-) -> CredentialView:
-    await lock_actor(db, actor, super_admin=True)
-    provider = await find_provider(db, provider_id, lock=True)
-    if provider.base_url is None:
-        raise HTTPException(422)
-    existing = await db.scalar(
-        select(func.count())
-        .select_from(ProviderCredential)
-        .where(
-            ProviderCredential.provider_id == provider_id, ProviderCredential.revoked_at.is_(None)
-        )
-    )
-    if existing is not None and existing >= 20:
-        raise HTTPException(409)
-    catalogue: Catalogue = request.app.state.catalogue
-    credential_id = new_uuid7()
-    key = body.key.get_secret_value()
-    try:
-        valid_key(body.key)
-    except CredentialUnavailable:
-        raise HTTPException(422) from None
-    row = ProviderCredential(
-        id=credential_id,
-        provider_id=provider_id,
-        endpoint_revision=provider.endpoint_revision,
-        secret_ref=None,
-        label=body.label.replace(key, "[redacted]")[:100],
-        priority=body.priority,
-        enabled=False,
-        requests_per_minute=body.requests_per_minute,
-    )
-    db.add(row)
-    await db.flush()
-    try:
-        row.secret_ref = await catalogue.secrets.create(db, credential_id, body.key)
-    except CredentialUnavailable:
-        raise HTTPException(503) from None
-    row.enabled = body.enabled
-    record(
-        db,
-        request,
-        actor,
-        "credential.create",
-        str(row.id),
-        body.reason.replace(key, "[redacted]"),
-        {"provider_id": provider_id, "enabled": row.enabled, "priority": row.priority},
-    )
-    await db.flush()
-    await db.commit()
-    return credential_view(row)
-
-
-@router.patch("/providers/{provider_id}/credentials/{credential_id}")
-async def update_credential(
-    provider_id: PublicID,
-    credential_id: UUID,
-    body: CredentialUpdate,
-    request: Request,
-    actor: SuperAdmin,
-    db: Db,
-) -> CredentialView:
-    row = await find_credential(db, actor, provider_id, credential_id)
-    if row.revoked_at is not None or row.secret_ref is None:
-        raise HTTPException(409)
-    changes = body.model_dump(exclude_unset=True, exclude={"reason"})
-    if not changes or any(
-        value is None and field != "requests_per_minute" for field, value in changes.items()
-    ):
-        raise HTTPException(422)
-    catalogue: Catalogue = request.app.state.catalogue
-    try:
-        key = (await catalogue.secrets.access(db, row.secret_ref, row.id)).get_secret_value()
-    except CredentialUnavailable:
-        if changes != {"enabled": False}:
-            raise HTTPException(503) from None
-        key = None
-    if body.label is not None and key:
-        changes["label"] = body.label.replace(key, "[redacted]")[:100]
-    prior = {
-        "enabled": row.enabled,
-        "priority": row.priority,
-        "requests_per_minute": row.requests_per_minute,
-    }
-    for field, value in changes.items():
-        setattr(row, field, value)
-    record(
-        db,
-        request,
-        actor,
-        "credential.configure",
-        str(row.id),
-        body.reason.replace(key, "[redacted]") if key else body.reason,
-        {
-            "provider_id": provider_id,
-            "before": prior,
-            "enabled": row.enabled,
-            "priority": row.priority,
-            "requests_per_minute": row.requests_per_minute,
-        },
-    )
-    await db.commit()
-    return credential_view(row)
-
-
-@router.post("/providers/{provider_id}/credentials/{credential_id}/rotate")
-async def rotate_credential(
-    provider_id: PublicID,
-    credential_id: UUID,
-    body: CredentialRotate,
-    request: Request,
-    actor: SuperAdmin,
-    db: Db,
-) -> CredentialView:
-    row = await find_credential(db, actor, provider_id, credential_id)
-    if row.revoked_at is not None or row.secret_ref is None:
-        raise HTTPException(409)
-    catalogue: Catalogue = request.app.state.catalogue
-    old_ref = row.secret_ref
-    try:
-        valid_key(body.key)
-        reference = await catalogue.secrets.rotate(db, old_ref, row.id, body.key)
-    except CredentialUnavailable:
-        raise HTTPException(503) from None
-    row.secret_ref = reference
-    for retired in [*row.retired_refs, old_ref]:
-        try:
-            await catalogue.secrets.destroy(db, retired, row.id)
-        except CredentialUnavailable:
-            raise HTTPException(503) from None
-    row.retired_refs = []
-    row.cooldown_until = None
-    record(
-        db,
-        request,
-        actor,
-        "credential.rotate",
-        str(row.id),
-        body.reason.replace(body.key.get_secret_value(), "[redacted]"),
-        {"provider_id": provider_id},
-    )
-    await db.flush()
-    await db.commit()
-    return credential_view(row)
-
-
-@router.delete("/providers/{provider_id}/credentials/{credential_id}")
-async def revoke_credential(
-    provider_id: PublicID,
-    credential_id: UUID,
-    body: Reason,
-    request: Request,
-    actor: SuperAdmin,
-    db: Db,
-) -> CredentialView:
-    row = await find_credential(db, actor, provider_id, credential_id)
-    catalogue: Catalogue = request.app.state.catalogue
-    if row.revoked_at is None:
-        row.enabled = False
-        row.revoked_at = datetime.now(UTC)
-        record(
-            db,
-            request,
-            actor,
-            "credential.revoke",
-            str(row.id),
-            body.reason,
-            {"provider_id": provider_id},
-        )
-    await catalogue.secrets.remove(db, credential_id)
-    row.secret_ref = None
-    row.retired_refs = []
-    await db.commit()
-    return credential_view(row)
-
-
-async def fetch_models(
-    provider_id: str,
-    body: DiscoverModels,
-    request: Request,
-    db: AsyncSession,
-) -> DiscoveryPage:
-    row = await find_provider(db, provider_id)
-    catalogue: Catalogue = request.app.state.catalogue
-    try:
-        credential = await catalogue.credential(db, row, check_quota=False)
-    except CredentialUnavailable:
-        raise HTTPException(422) from None
-    # Release the database connection before the bounded upstream operation.
-    await db.commit()
-    try:
-        return await discover(catalogue.http, row, credential, body.cursor, body.limit)
-    except ProviderError as error:
-        await credential.report_failure(request.app.state.database.sessions, error.code)
-        if error.code == "invalid_cursor":
-            raise HTTPException(422) from None
-        raise HTTPException(502) from None
-
-
-@router.post("/providers/{provider_id}/test-connection")
-async def test_connection(
-    provider_id: PublicID,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> dict[str, str | int]:
-    page = await fetch_models(provider_id, DiscoverModels(), request, db)
-    return {"status": "ok", "count": len(page.models)}
-
-
-@router.post("/providers/{provider_id}/discover")
-async def discover_models(
-    provider_id: PublicID,
-    body: DiscoverModels,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> DiscoveryPage:
-    return await fetch_models(provider_id, body, request, db)
-
-
-@router.post("/providers/{provider_id}/import", status_code=201)
-async def import_models(
-    provider_id: PublicID,
-    body: ImportModels,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> list[ModelView]:
-    await lock_actor(db, actor)
-    await find_provider(db, provider_id, lock=True)
-    catalogue: CatalogueAdmin = request.app.state.catalogue_admin
-    imported: list[ModelView] = []
-    for item in body.models:
-        existing = await db.scalar(
-            select(Model).where(
-                Model.provider_id == provider_id, Model.upstream_id == item.upstream_id
-            )
-        )
-        if existing is not None:
-            continue
-        if await db.get(Model, item.id) is not None:
-            raise HTTPException(409)
-        config = ModelConfig(
-            upstream_id=item.upstream_id,
-            display_name=item.display_name,
-            capabilities=frozenset(),
-            limits=RequestLimits(),
-        )
-        try:
-            await catalogue.configure_model(db, actor, item.id, provider_id, config)
-        except ValueError:
-            raise HTTPException(422) from None
-        except IntegrityError:
-            raise HTTPException(409) from None
-        imported.append(ModelView(id=item.id, provider_id=provider_id, **config.model_dump()))
-        record(
-            db, request, actor, "model.import", item.id, body.reason, {"provider_id": provider_id}
-        )
-    await db.commit()
-    return imported
-
-
-@router.post("/models/{model_id}/test")
-async def test_model(
-    model_id: PublicID,
-    body: ModelTest,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> ModelTestView:
-    await lock_actor(db, actor)
-    inference_id = new_uuid7()
-    record(
-        db,
-        request,
-        actor,
-        "model.test",
-        model_id,
-        body.reason,
-        {"inference_id": str(inference_id), "max_output_tokens": body.max_output_tokens},
-    )
-    await db.commit()
-    credits = cast(Credits, request.app.state.credits)
-
-    async def check() -> None:
-        async with credits.sessions() as session:
-            await lock_actor(session, actor)
-
-    try:
-        flight = await prepare(
-            credits,
-            actor,
-            Completion(
-                model=model_id,
-                messages=[Turn(role="user", content=body.prompt)],
-                max_completion_tokens=body.max_output_tokens,
-            ),
-            check,
-            min(request.app.state.chat_timeout, 30),
-            inference_id,
-            None,
-            request.app.state.trace_sample_rate,
-            request.app.state.trace_sessions,
-            preview=True,
-            inference_id=inference_id,
-        )
-    except PolicyUnavailable:
-        raise
-    except (CredentialUnavailable, ModelUnavailable, CreditError):
-        raise HTTPException(422) from None
-    try:
-        await flight.complete()
-    except PolicyUnavailable:
-        raise
-    except (ProviderError, CreditError):
-        return ModelTestView(
-            inference_id=inference_id, status="failed", usage=flight.result.usage or {}
-        )
-    finally:
-        await flight.close()
-    return ModelTestView(inference_id=inference_id, status="ok", usage=flight.result.usage or {})
 
 
 @router.get("/models")
-async def models(actor: Operator, db: Db, limit: Size = 50, offset: Offset = 0) -> list[ModelView]:
-    rows = await db.scalars(select(Model).order_by(Model.id).offset(offset).limit(limit))
-    return [ModelView.model_validate(row, from_attributes=True) for row in rows]
+async def models(request: Request, actor: Operator) -> list[RoleModelView]:
+    settings = cast(Settings | None, getattr(request.app.state, "settings", None))
+    return [role_model_view(role, settings) for role in MODEL_ROLES]
 
 
 @router.get("/models/{model_id}")
-async def model(model_id: PublicID, actor: Operator, db: Db) -> ModelView:
-    row = await db.get(Model, model_id)
-    if row is None:
+async def model(model_id: PublicID, request: Request, actor: Operator) -> RoleModelView:
+    role = ROLE_BY_ID.get(model_id)
+    if role is None:
         raise HTTPException(404)
-    return ModelView.model_validate(row, from_attributes=True)
-
-
-@router.put("/models/{model_id}")
-async def configure_model(
-    model_id: PublicID,
-    body: ModelWrite,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> ModelView:
-    await lock_actor(db, actor)
-    service: CatalogueAdmin = request.app.state.catalogue_admin
-    existing = await db.get(Model, model_id, with_for_update=True)
-    before = ModelView.model_validate(existing, from_attributes=True) if existing else None
-    try:
-        await service.configure_model(db, actor, model_id, body.provider_id, body.config)
-    except ValueError:
-        raise HTTPException(422, detail="invalid_model_configuration") from None
-    except IntegrityError:
-        raise HTTPException(409, detail="model_conflict") from None
-    after = body.config.model_dump(mode="json")
-    after["display_name"] = redact(body.config.display_name)
-    prior = before.model_dump(mode="json") if before else None
-    if prior is not None and before is not None:
-        prior["display_name"] = redact(before.display_name)
-    record(
-        db,
-        request,
-        actor,
-        "model.configure",
-        model_id,
-        body.reason,
-        {
-            "before": prior,
-            "after": after,
-            "provider_id": body.provider_id,
-        },
-    )
-    await db.commit()
-    return await model(model_id, actor, db)
-
-
-@router.delete("/models/{model_id}", status_code=204)
-async def disable_model(
-    model_id: PublicID,
-    body: Reason,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> Response:
-    await lock_actor(db, actor)
-    row = await db.get(Model, model_id, with_for_update=True)
-    if row is None:
-        raise HTTPException(404)
-    previous = row.enabled
-    row.enabled = False
-    record(
-        db,
-        request,
-        actor,
-        "model.disable",
-        model_id,
-        body.reason,
-        {"before": previous, "after": False},
-    )
-    await db.commit()
-    return Response(status_code=204)
-
-
-@router.get("/models/{model_id}/pricing")
-async def pricing(
-    model_id: PublicID,
-    actor: Operator,
-    db: Db,
-    limit: Size = 50,
-    offset: Offset = 0,
-) -> list[PricingView]:
-    rows = await db.scalars(
-        select(PricingVersion)
-        .where(PricingVersion.model_id == model_id)
-        .order_by(PricingVersion.version.desc())
-        .offset(offset)
-        .limit(limit)
-    )
-    return [PricingView.model_validate(row, from_attributes=True) for row in rows]
-
-
-@router.post("/models/{model_id}/pricing", status_code=201)
-async def publish_pricing(
-    model_id: PublicID,
-    body: PricingWrite,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> PricingView:
-    await lock_actor(db, actor)
-    service: CatalogueAdmin = request.app.state.catalogue_admin
-    try:
-        row = await service.publish_pricing(db, actor, model_id, body.pricing)
-    except ModelUnavailable:
-        raise HTTPException(404) from None
-    except ValueError:
-        raise HTTPException(422, detail="invalid_pricing") from None
-    record(
-        db,
-        request,
-        actor,
-        "pricing.publish",
-        model_id,
-        body.reason,
-        {"version": row.version, "rates": row.rates},
-    )
-    await db.commit()
-    return PricingView.model_validate(row, from_attributes=True)
+    settings = cast(Settings | None, getattr(request.app.state, "settings", None))
+    return role_model_view(role, settings)
 
 
 @router.get("/users/{user_id}/credits")
@@ -1031,7 +444,7 @@ async def change_settings(
         raise HTTPException(409, detail="config_version_conflict")
     before = policy_from_row(row)
     if body.settings is not None:
-        providers = set(await db.scalars(select(Provider.id)))
+        providers = set(await db.scalars(select(Provider.id))) | set(ROLE_BY_ID)
         if body.settings.provider_caps_usd.keys() - providers:
             raise HTTPException(422, detail="unknown_provider_cap")
         for table, old_days, new_days in (

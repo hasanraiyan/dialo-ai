@@ -7,11 +7,10 @@ import { FormField } from "@/components/patterns/form-field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ApiError, apiMessage, queryString } from "@/lib/live-api";
+import { ApiError, apiMessage } from "@/lib/live-api";
 
 import { Data, Records, date } from "./data";
 import { Operation } from "./operation";
-import type { ManagedProvider } from "./provider-management";
 import { useSession } from "./session";
 
 const settingsFields = [
@@ -30,13 +29,13 @@ type Policy = {
   starter: { amount_microcredits_exact: string; expiry_days: number | null };
 };
 
-type Draft = Record<SettingKey | "global" | "starter" | "expiry" | `provider:${string}`, string>;
+type Draft = Record<SettingKey | "global" | "starter" | "expiry", string>;
 type AuditEvent = {
   id: string;
   actor_id: string;
   reason: string;
   created_at: string;
-  change: { version?: number; changed_provider_ids?: string[] };
+  change: { version?: number };
 };
 
 const usdRule = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,10})?$/;
@@ -50,7 +49,6 @@ function policyValues(policy: Policy): Draft {
     global: policy.settings.global_cap_usd,
     starter: policy.starter.amount_microcredits_exact,
     expiry: String(policy.starter.expiry_days ?? ""),
-    ...Object.fromEntries(Object.entries(policy.settings.provider_caps_usd).map(([id, cap]) => [`provider:${id}`, cap])),
   };
 }
 
@@ -68,49 +66,10 @@ function validation(values: Draft) {
   for (const { key, max } of settingsFields) {
     if (!whole(values[key], max)) errors[key] = `Enter a whole number from 1 to ${max.toLocaleString("en-US")}.`;
   }
-  for (const [key, value] of Object.entries(values)) {
-    if (key.startsWith("provider:") && value !== "" && !usdRule.test(value)) errors[key as keyof Draft] = usdHint;
-  }
   return errors;
 }
 
-function ProviderCaps({ values, errors, change, saving }: {
-  values: Draft;
-  errors: ReturnType<typeof validation>;
-  change: (key: keyof Draft, value: string) => void;
-  saving: boolean;
-}) {
-  const id = useId();
-  const [page, setPage] = useState(0);
-  const size = 25;
-  const path = "/admin/providers" + queryString({ limit: size, offset: page * size });
-  return <fieldset className="min-w-0 space-y-3">
-    <legend className="text-base font-semibold">Per-provider USD caps</legend>
-    <p className="text-sm text-muted-foreground">A blank or zero cap denies spending for that provider, including newly added providers.</p>
-    <Data<ManagedProvider[]> path={path}>{(providers) => <>
-      {!providers.length && <p role="status" className="text-sm text-muted-foreground">
-        {page === 0 ? "No providers are configured yet." : "No more providers."}
-      </p>}
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {providers.map((provider) => {
-          const key = `provider:${provider.id}` as const;
-          return <FormField key={provider.id} id={`${id}-${provider.id}`} className="min-w-0 rounded-lg border p-3 [overflow-wrap:anywhere]"
-            label={`USD cap for ${provider.display_name} (${provider.id})`} error={errors[key]}>
-            {(props) => <Input {...props} disabled={saving} inputMode="decimal" maxLength={21} value={values[key] ?? ""}
-              onChange={(event) => change(key, event.target.value)} />}
-          </FormField>;
-        })}
-      </div>
-      {(page > 0 || providers.length === size) && <div className="flex flex-wrap gap-2" aria-label="Provider cap pages" role="group">
-        <Button variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous providers</Button>
-        <Button variant="outline" disabled={providers.length < size} onClick={() => setPage(page + 1)}>Next providers</Button>
-      </div>}
-    </>}</Data>
-  </fieldset>;
-}
-
 function fieldLabel(key: keyof Draft) {
-  if (key.startsWith("provider:")) return `USD cap for ${key.slice(9)}`;
   if (key === "global") return "Global USD cap";
   if (key === "starter") return "Starter grant in microcredits";
   if (key === "expiry") return "Starter expiry in days";
@@ -189,7 +148,6 @@ function PolicyEditor({ initial, onSaved }: { initial: Policy; onSaved: () => vo
         <legend className="text-base font-semibold">Upstream spending</legend>
         {control("global", "Global USD cap", "This cap covers cumulative upstream spending and outstanding reservations. It is separate from user credits. Zero denies spending.", true)}
       </fieldset>
-      <ProviderCaps {...{ values, errors, change, saving }} />
       <fieldset className="min-w-0 space-y-3">
         <legend className="text-base font-semibold">Rate limits and retention</legend>
         <p className="text-sm text-muted-foreground">Quotas use fixed UTC minute windows. Use feature flags to disable a feature.</p>
@@ -221,13 +179,10 @@ function PolicyEditor({ initial, onSaved }: { initial: Policy; onSaved: () => vo
         run={async (reason) => {
           setSaving(true);
           const settings = Object.fromEntries(settingsFields.map(({ key }) => [key, Number(values[key])]));
-          const caps = Object.fromEntries(Object.entries(values)
-            .filter(([key, value]) => key.startsWith("provider:") && value !== "")
-            .map(([key, value]) => [key.slice(9), value]));
           try {
             const saved = await api.request<Policy>("/admin/settings", { method: "PATCH", body: {
               reason, version: policy.version,
-              settings: { ...settings, global_cap_usd: values.global, provider_caps_usd: caps },
+              settings: { ...settings, global_cap_usd: values.global, provider_caps_usd: policy.settings.provider_caps_usd },
               starter: { amount_microcredits: values.starter, expiry_days: values.expiry ? Number(values.expiry) : null },
             } });
             setPolicy(saved);
@@ -248,8 +203,8 @@ function PolicyEditor({ initial, onSaved }: { initial: Policy; onSaved: () => vo
         <Link href="/admin/audit" className={buttonVariants({ variant: "outline", size: "sm" })}>Open audit log</Link>
       </div>
       <Records<AuditEvent> path="/admin/audit?action=settings.configure" revision={policy.version} rowKey={(event) => event.id}
-        columns={["Version", "Actor", "Reason", "Changed providers", "Time"]}
-        row={(event) => [event.change.version, event.actor_id, event.reason, event.change.changed_provider_ids?.join(", ") || "—", date(event.created_at)]} />
+        columns={["Version", "Actor", "Reason", "Time"]}
+        row={(event) => [event.change.version, event.actor_id, event.reason, date(event.created_at)]} />
     </section>
   </>;
 }

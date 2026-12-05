@@ -186,7 +186,9 @@ class Credits:
             if route is not None and route != RoutingSnapshot.capture(model, provider, price):
                 raise ModelUnavailable()
             key_limit = None
-            if credential is not None:
+            if credential is not None and credential.reference.startswith("env:"):
+                await self.catalogue.ensure_role_in_db(db, model, provider, price)
+            if credential is not None and not credential.reference.startswith("env:"):
                 row = await db.get(ProviderCredential, credential.id, with_for_update=True)
                 if (
                     row is None

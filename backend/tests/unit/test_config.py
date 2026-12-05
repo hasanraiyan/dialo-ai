@@ -126,13 +126,13 @@ def test_provider_encryption_key_must_be_strict_base64_for_32_bytes(encoded: str
     assert encoded not in str(error.value)
 
 
-def test_provider_encryption_key_is_required_outside_test_environment() -> None:
-    with pytest.raises(ValueError, match="DIALO_PROVIDER_ENCRYPTION_KEY is required"):
-        Settings(
-            environment="local",
-            database_url=SecretStr(_URL),
-            database_tls="disable",
-        )
+def test_provider_encryption_key_is_optional_outside_test_environment() -> None:
+    settings = Settings(
+        environment="local",
+        database_url=SecretStr(_URL),
+        database_tls="disable",
+    )
+    assert settings.provider_encryption_key is None
 
 
 def test_provider_keyring_rejects_duplicate_or_invalid_key_versions() -> None:

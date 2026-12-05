@@ -3,8 +3,10 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from re import fullmatch
-from uuid import UUID
+from typing import TYPE_CHECKING
+from uuid import NAMESPACE_DNS, UUID, uuid5
 
 import httpx
 from pydantic import SecretStr, TypeAdapter
@@ -30,6 +32,7 @@ from app.catalogue.schemas import (
     GEMINI_MODEL_PATTERN,
     Capability,
     ModelConfig,
+    Price,
     PricingInput,
     ProviderConfig,
     PublicID,
@@ -39,7 +42,11 @@ from app.catalogue.schemas import (
     UsageUnit,
 )
 from app.catalogue.secrets import CredentialUnavailable, PostgresSecrets, SecretStore
+from app.core.models import MODEL_ROLES, ROLE_BY_ID, ModelRoleConfig
 from app.credits.models import RateWindow
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 
 PROTOCOLS: dict[str, type[HTTPChatAdapter]] = {
     "openai": OpenAIAdapter,
@@ -64,6 +71,8 @@ class SelectedCredential:
     key: SecretStr
 
     async def report_failure(self, sessions: async_sessionmaker[AsyncSession], code: str) -> None:
+        if self.reference.startswith("env:"):
+            return
         seconds = {"rate_limited": 60, "credential_rejected": 300}.get(code)
         if seconds is None:
             return
@@ -129,10 +138,117 @@ class Catalogue:
         http: httpx.AsyncClient,
         secrets: SecretStore,
         adapters: Mapping[str, type[HTTPChatAdapter]] = PROTOCOLS,
+        *,
+        settings: "Settings | None" = None,
     ) -> None:
         self.adapters = dict(adapters)
         self.http = http
         self.secrets = secrets
+        self.settings = settings
+
+    def _role_bundle(
+        self, role: ModelRoleConfig
+    ) -> tuple[Model, Provider, PricingVersion, SecretStr] | None:
+        if self.settings is None:
+            return None
+        base_url, api_key = self.settings.role_credentials(role.role)
+        if not base_url or api_key is None or not api_key.get_secret_value().strip():
+            return None
+        if role.provider_type == "gemini":
+            if base_url.startswith(("wss://", "ws://")):
+                live_url: str | None = base_url
+                http_base_url = base_url.replace("wss://", "https://", 1).replace(
+                    "ws://", "http://", 1
+                )
+            else:
+                http_base_url = base_url
+                live_url = base_url.replace("https://", "wss://", 1).replace(
+                    "http://", "ws://", 1
+                )
+        else:
+            http_base_url = base_url
+            live_url = None
+        provider = Provider(
+            id=role.provider_id,
+            adapter=role.provider_type,
+            display_name=role.display_name,
+            base_url=http_base_url,
+            live_url=live_url,
+            endpoint_revision=1,
+            enabled=True,
+        )
+        model = Model(
+            id=role.id,
+            provider_id=role.provider_id,
+            upstream_id=role.model_name,
+            display_name=role.display_name,
+            capabilities=sorted(c.value for c in role.capabilities),
+            limits=role.limits.model_dump(),
+            enabled=True,
+            published=True,
+        )
+        units: set[UsageUnit] = set()
+        if Capability.CHAT in role.capabilities:
+            units |= _CHAT_RATES
+        if Capability.IMAGE in role.capabilities:
+            units |= _IMAGE_RATES
+        if Capability.LIVE in role.capabilities:
+            units |= _LIVE_RATES
+        zero_rate = Price(
+            credits_per_unit=Decimal(0),
+            provider_cost_usd=Decimal(0),
+            markup_multiplier=Decimal(1),
+        ).model_dump(mode="json")
+        price = PricingVersion(
+            id=uuid5(NAMESPACE_DNS, f"dialo.role.{role.id}"),
+            model_id=role.id,
+            version=1,
+            effective_at=datetime(2025, 1, 1, tzinfo=UTC),
+            rates={unit.value: zero_rate for unit in units},
+        )
+        return model, provider, price, api_key
+
+    async def ensure_role_in_db(
+        self, db: AsyncSession, model: Model, provider: Provider, price: PricingVersion
+    ) -> None:
+        if await db.get(Provider, provider.id) is None:
+            db.add(
+                Provider(
+                    id=provider.id,
+                    adapter=provider.adapter,
+                    display_name=provider.display_name,
+                    base_url=provider.base_url,
+                    live_url=provider.live_url,
+                    endpoint_revision=provider.endpoint_revision,
+                    enabled=provider.enabled,
+                )
+            )
+            await db.flush()
+        if await db.get(Model, model.id) is None:
+            db.add(
+                Model(
+                    id=model.id,
+                    provider_id=model.provider_id,
+                    upstream_id=model.upstream_id,
+                    display_name=model.display_name,
+                    capabilities=list(model.capabilities),
+                    limits=dict(model.limits),
+                    enabled=model.enabled,
+                    published=model.published,
+                )
+            )
+            await db.flush()
+        if await db.get(PricingVersion, price.id) is None:
+            db.add(
+                PricingVersion(
+                    id=price.id,
+                    model_id=price.model_id,
+                    version=price.version,
+                    effective_at=price.effective_at,
+                    rates=dict(price.rates),
+                )
+            )
+            await db.flush()
 
     def adapter(self, provider: Provider) -> Adapter:
         if provider.base_url is None:
@@ -170,6 +286,10 @@ class Catalogue:
     async def credential(
         self, db: AsyncSession, provider: Provider, *, check_quota: bool = True
     ) -> SelectedCredential:
+        if (role := ROLE_BY_ID.get(provider.id)) is not None:
+            bundle = self._role_bundle(role)
+            if bundle is not None:
+                return SelectedCredential(UUID(int=0), f"env:{role.id}", bundle[3])
         eligible = self.eligible(provider.id, provider.endpoint_revision)
         if check_quota:
             expiry = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -240,12 +360,19 @@ class Catalogue:
             raise ValueError("Live requires a configured WSS endpoint.")
 
     async def list(self, db: AsyncSession) -> list[PublicModel]:
+        result: list[PublicModel] = []
+        seen: set[str] = set()
+        for role in MODEL_ROLES:
+            bundle = self._role_bundle(role)
+            if bundle is not None:
+                model, provider, price, _ = bundle
+                result.append(self._public(model, provider, price))
+                seen.add(model.id)
         rows = await db.execute(self._query().order_by(Model.id))
-        return [
-            self._public(model, provider, price)
-            for model, provider, price in rows
-            if self._available(model, provider, price)
-        ]
+        for model, provider, price in rows:
+            if model.id not in seen and self._available(model, provider, price):
+                result.append(self._public(model, provider, price))
+        return result
 
     async def lookup(
         self,
@@ -255,6 +382,13 @@ class Catalogue:
         *,
         preview: bool = False,
     ) -> tuple[Model, Provider, PricingVersion]:
+        if (role := ROLE_BY_ID.get(model_id)) is not None:
+            bundle = self._role_bundle(role)
+            if bundle is not None:
+                model, provider, price, _ = bundle
+                if capability is None or capability in model.capabilities:
+                    return model, provider, price
+                raise ModelUnavailable()
         row = (
             await db.execute(self._query(preview=preview).where(Model.id == model_id))
         ).one_or_none()

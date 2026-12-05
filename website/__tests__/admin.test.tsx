@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AdminChrome } from "@/components/admin/admin-chrome";
 import { AdminOverview } from "@/components/admin/admin-overview";
-import { AdminAudit, AdminCredits, AdminModels, AdminPricing, AdminProviders, AdminSettings, AdminTraces, AdminUsage, AdminUsers } from "@/components/admin/admin-sections";
+import { AdminAudit, AdminCredits, AdminModels, AdminSettings, AdminTraces, AdminUsage, AdminUsers } from "@/components/admin/admin-sections";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { isDashboardPreviewEnabled } from "@/lib/env";
 
@@ -55,9 +55,7 @@ describe("admin overview and navigation", () => {
     expect(screen.getByText("Recent actions")).toBeVisible();
     for (const [label, href] of [
       ["Users", "/admin/users"],
-      ["Providers", "/admin/providers"],
-      ["Model catalogue", "/admin/models"],
-      ["Pricing", "/admin/pricing"],
+      ["Model roles", "/admin/models"],
       ["Credits & reconciliation", "/admin/credits"],
       ["Usage & spend", "/admin/usage"],
       ["Traces", "/admin/traces"],
@@ -86,62 +84,17 @@ describe("admin account and provider workflows", () => {
     await waitFor(() => expect(within(aminaRow()).getByRole("button", { name: "Reactivate" })).toBeVisible());
     expect(await screen.findByRole("status")).toHaveTextContent("Mock account suspended");
   });
-
-  it("confirms provider status changes and exposes safe secret-reference metadata only", async () => {
-    const user = userEvent.setup();
-    renderAdmin(<AdminProviders />);
-    await screen.findByText("Google Gemini");
-    const googleCard = () => {
-      const card = screen.getByRole("heading", { name: "Google Gemini" }).closest("article");
-      if (!card) throw new Error("Expected Google provider card");
-      return within(card);
-    };
-    expect(screen.getByText("provider.google.api-key")).toBeVisible();
-    expect(screen.queryByText(/sk-[A-Za-z0-9]{8,}/)).not.toBeInTheDocument();
-    expect(googleCard().getByText("No secret value is stored or displayed.")).toBeVisible();
-
-    await user.click(googleCard().getByRole("button", { name: "Disable provider" }));
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
-    expect(googleCard().getByRole("button", { name: "Disable provider" })).toBeVisible();
-    await user.click(googleCard().getByRole("button", { name: "Disable provider" }));
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Disable mock provider" }));
-    await waitFor(() => expect(googleCard().getByRole("button", { name: "Enable provider" })).toBeVisible());
-  });
 });
 
-describe("admin catalogue and pricing", () => {
-  it("validates model input before mutation and confirms a model status transition", async () => {
-    const user = userEvent.setup();
+describe("admin 4-role model view", () => {
+  it("renders the 4 hardcoded model roles without multi-provider CRUD forms", async () => {
     renderAdmin(<AdminModels />);
-    await screen.findByRole("row", { name: /Gemini 2.5 Flash/ });
-
-    await user.type(screen.getByLabelText("Display name"), "Unpersisted Model");
-    await user.click(screen.getByRole("button", { name: "Review new model" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("unique model ID");
-    expect(screen.queryByText("Unpersisted Model")).not.toBeInTheDocument();
-
-    const statusSelect = within(screen.getByRole("row", { name: /Gemini 2.5 Flash/ })).getByRole("combobox", { name: "Set status for Gemini 2.5 Flash" });
-    await user.selectOptions(statusSelect, "degraded");
-    expect(screen.getByRole("alertdialog")).toBeVisible();
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Confirm status change" }));
-    await waitFor(() => expect(within(screen.getByRole("row", { name: /Gemini 2.5 Flash/ })).getByText("degraded")).toBeVisible());
-  });
-
-  it("validates versioned pricing and commits a new current version after confirmation", async () => {
-    const user = userEvent.setup();
-    renderAdmin(<AdminPricing />);
-    await screen.findByLabelText("Version");
-    await user.clear(screen.getByLabelText("Version"));
-    await user.type(screen.getByLabelText("Version"), "latest");
-    await user.click(screen.getByRole("button", { name: "Review pricing version" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Use a version such as v1.0");
-    expect(screen.queryByText("latest")).not.toBeInTheDocument();
-
-    await user.clear(screen.getByLabelText("Version"));
-    await user.type(screen.getByLabelText("Version"), "v2.0");
-    await user.click(screen.getByRole("button", { name: "Review pricing version" }));
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Confirm pricing change" }));
-    expect(await screen.findByText("v2.0")).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Voice model" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "LLM (DeepSeek via Superlinked Serverless)" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Image Generation model" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Image Edit model" })).toBeVisible();
+    expect(screen.getByText(/DIALO_LLM_BASE_URL, DIALO_LLM_API_KEY/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Review new model" })).not.toBeInTheDocument();
   });
 });
 

@@ -27,7 +27,7 @@ from app.auth.tokens import Tokens
 from app.auth.types import IdentityUnavailable, InvalidCredential
 from app.catalogue.endpoints import ProviderTransport
 from app.catalogue.secrets import MemorySecrets, PostgresSecrets, SecretStore
-from app.catalogue.service import Catalogue, CatalogueAdmin
+from app.catalogue.service import Catalogue
 from app.control.policy import PolicyUnavailable
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
@@ -100,12 +100,11 @@ def create_app(
             ):
                 secrets = secret_store or (
                     MemorySecrets()
-                    if config.environment == "test"
+                    if config.environment == "test" or config.provider_encryption_key is None
                     else PostgresSecrets(*config.provider_encryption_keyring())
                 )
                 app.state.image_adapter = image_adapter
-                app.state.catalogue = Catalogue(provider_http, secrets)
-                app.state.catalogue_admin = CatalogueAdmin(app.state.catalogue)
+                app.state.catalogue = Catalogue(provider_http, secrets, settings=config)
                 app.state.credits = Credits(database.sessions, app.state.catalogue, config.credits)
                 interval = 0 if config.environment == "test" else config.credits.recovery_interval
                 async with recovery(app.state.credits, interval):
@@ -138,6 +137,7 @@ def create_app(
         openapi_url="/openapi.json" if config.environment == "local" else None,
         redirect_slashes=False,
     )
+    app.state.settings = config
     app.state.live_connector = live_connector
     app.state.live_idle_timeout = config.live_idle_timeout_seconds
     app.state.image_timeout = config.image_timeout_seconds

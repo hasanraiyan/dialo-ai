@@ -32,9 +32,6 @@ beforeEach(() => {
       return { version: latest.version + 1, settings, starter: { amount_microcredits_exact: starter.amount_microcredits, expiry_days: starter.expiry_days } };
     }
     if (path === "/admin/settings") return latest;
-    if (path.startsWith("/admin/providers?")) return [
-      { id: "alpha", display_name: "Alpha Provider" }, { id: "new-provider", display_name: "New Provider" },
-    ];
     if (path === "/admin/flags") return { version: 3, flags: { chat: true } };
     if (path.startsWith("/admin/audit?")) return [
       { id: "event", actor_id: "actor-id", reason: "Approved startup limits", created_at: "2026-12-01T00:00:00Z", change: { version: 3 } },
@@ -61,21 +58,15 @@ describe("live billing policy", () => {
     expect(screen.getAllByLabelText("Loading records").length).toBeGreaterThan(0);
     const starter = await screen.findByLabelText("Starter grant in microcredits");
     expect(starter).toHaveValue("0");
-    const provider = await screen.findByLabelText("USD cap for Alpha Provider (alpha)");
-    expect(provider).toHaveValue("0.25");
-    const uncapped = screen.getByLabelText("USD cap for New Provider (new-provider)");
-    expect(uncapped).toHaveValue("");
     fireEvent.change(starter, { target: { value: "9000000000000000000" } });
     fireEvent.change(screen.getByLabelText("Optional starter expiry in days"), { target: { value: "7" } });
     fireEvent.change(screen.getByLabelText("Global USD cap"), { target: { value: "0.0000000001" } });
     fireEvent.change(screen.getByLabelText("Requests per user per minute"), { target: { value: "18" } });
-    fireEvent.change(provider, { target: { value: "" } });
-    fireEvent.change(uncapped, { target: { value: "0" } });
     await submit(user, "Review fixture policy");
     expect(session.api.request).toHaveBeenCalledWith("/admin/settings", {
       method: "PATCH", body: {
         version: 3, reason: "Review fixture policy",
-        settings: { ...policy.settings, global_cap_usd: "0.0000000001", user_requests_per_minute: 18, provider_caps_usd: { "new-provider": "0" } },
+        settings: { ...policy.settings, global_cap_usd: "0.0000000001", user_requests_per_minute: 18 },
         starter: { amount_microcredits: "9000000000000000000", expiry_days: 7 },
       },
     });

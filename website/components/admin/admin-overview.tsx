@@ -6,8 +6,8 @@ import { AdminDataBoundary, AdminPageHeading, AdminTable, formatAdminCurrency, f
 
 const QUICK_LINKS = [
   { href: "/admin/users", label: "Review accounts", note: "Search, inspect and suspend mock users" },
-  { href: "/admin/providers", label: "Provider connections", note: "Operational status and safe reference IDs" },
-  { href: "/admin/pricing", label: "Pricing versions", note: "Versioned rates linked to the catalogue" },
+  { href: "/admin/models", label: "Model roles", note: "4 hardcoded roles: Voice, LLM, Image Gen, Image Edit" },
+  { href: "/admin/usage", label: "Usage & spend", note: "Operational usage aggregates and spend" },
   { href: "/admin/credits", label: "Credit reconciliation", note: "Reasoned local grants and deductions" },
 ];
 
@@ -26,7 +26,7 @@ export function AdminOverview() {
           <section aria-label="Mock service totals" className="grid gap-px border border-border bg-border sm:grid-cols-2 xl:grid-cols-4">
             {[
               { label: "User accounts", value: formatAdminNumber(data.userCount), foot: `${data.activeUsers} active · ${data.suspendedUsers} suspended`, accent: "border-t-primary" },
-              { label: "Providers online", value: `${data.enabledProviders} / 3`, foot: "One adapter reporting degraded", accent: "border-t-success" },
+              { label: "Configured roles", value: `${data.enabledProviders} / 4`, foot: "Voice, LLM, Image Gen, Image Edit", accent: "border-t-success" },
               { label: "Active models", value: formatAdminNumber(data.activeModels), foot: "Includes only active catalogue entries", accent: "border-t-info" },
               { label: "Available credits", value: formatAdminNumber(data.creditsAvailable), foot: "Across mock user accounts", accent: "border-t-warning" },
             ].map((item) => (
