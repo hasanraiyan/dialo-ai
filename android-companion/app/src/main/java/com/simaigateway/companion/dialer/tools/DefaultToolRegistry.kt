@@ -51,6 +51,7 @@ object DefaultToolRegistry {
         onAvatarReaction: ((String) -> Unit)? = null,
         memoryAuthProvider: (() -> MemoryTurnAuthorization)? = null,
     ): ToolRegistry {
+        context?.let { com.simaigateway.companion.dialer.tools.search.ToolSemanticIndex.attachContext(it) }
         val registry = ToolRegistry()
 
         // Register all standard groups

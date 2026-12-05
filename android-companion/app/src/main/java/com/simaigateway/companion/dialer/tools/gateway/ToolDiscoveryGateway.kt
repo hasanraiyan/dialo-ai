@@ -13,6 +13,7 @@ import com.simaigateway.companion.dialer.tools.ToolRegistry
 import com.simaigateway.companion.dialer.tools.ToolRuntime
 import com.simaigateway.companion.dialer.tools.search.ToolDefinitionIndex
 import com.simaigateway.companion.dialer.tools.search.ToolSearchEngine
+import com.simaigateway.companion.dialer.tools.search.ToolSemanticIndex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -137,13 +138,27 @@ class ToolDiscoveryGateway(
         val includeSchema = args.optBooleanStrict("include_schema") ?: true
 
         val scope = group?.let { (listOf(it) + registry.descendantGroupIds(it)).toSet() }
-        val hits = currentIndex().search(query, SEARCH_FETCH)
-            .map { it.tool }
-            .filter { def ->
+        val deterministic = currentIndex().search(query, SEARCH_FETCH)
+            .filter { r ->
+                val def = r.tool
                 (scope == null || def.groupId in scope) &&
                     registry.findById(def.qualifiedId)?.let { registry.isAvailableAndAuthorized(it, runtime).first } == true
             }
-            .take(limit)
+        val hits = if (deterministic.isNotEmpty() && deterministic.first().score >= 3.0) {
+            deterministic.map { it.tool }.take(limit)
+        } else {
+            val eligible = registry.allTools()
+                .map { it.definition }
+                .filter { def ->
+                    !def.alwaysDirect &&
+                        (scope == null || def.groupId in scope) &&
+                        registry.findById(def.qualifiedId)?.let { registry.isAvailableAndAuthorized(it, runtime).first } == true
+                }
+            val semantic = ToolSemanticIndex.fallbackSearch(query, eligible, limit)
+            (deterministic.map { it.tool } + semantic)
+                .distinctBy { it.qualifiedId }
+                .take(limit)
+        }
         val arr = JSONArray()
         // Fast path: load only the top matches that fit the per-call and session schema budget.
         var loadedNow = 0
