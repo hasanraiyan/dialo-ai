@@ -191,6 +191,7 @@ object ImageJobService {
         val requestedAspect = normalizeAspectRatio(request.aspectRatio)
         val adapterOutput = try {
             when (provider.kind) {
+                ProviderKind.SIE -> throw IOException("Choose an image provider in Settings → AI.")
                 ProviderKind.GEMINI -> GeminiImageAdapter.run(
                     http = http,
                     provider = provider,

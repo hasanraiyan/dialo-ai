@@ -84,7 +84,7 @@ internal fun supportsChatImage(provider: AiProvider?, model: String): Boolean {
                 endpoint.path.trimEnd('/') == "/v1" &&
                 model == "openai/gpt-5.4-nano"
         }
-        null -> false
+        ProviderKind.SIE, null -> false
     }
 }
 

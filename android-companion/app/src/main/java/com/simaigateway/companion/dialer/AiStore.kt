@@ -16,9 +16,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-enum class ProviderKind(val label: String, val defaultBase: String, val blurb: String) {
-    GEMINI("Google Gemini", "https://generativelanguage.googleapis.com", "Gemini Live & chat"),
-    OPENAI("OpenAI", "https://api.openai.com/v1", "Realtime & GPT chat"),
+enum class ProviderKind(
+    val label: String,
+    val defaultBase: String,
+    val blurb: String,
+    val apiKeyUrl: String? = null,
+) {
+    SIE("Superlinked SIE", "https://api.superlinked.com/v1", "Chat with your Superlinked key", "https://console.superlinked.com/"),
+    GEMINI("Google Gemini", "https://generativelanguage.googleapis.com", "Gemini Live & chat", "https://aistudio.google.com/app/apikey"),
+    OPENAI("OpenAI", "https://api.openai.com/v1", "Realtime & GPT chat", "https://platform.openai.com/api-keys"),
     COMPATIBLE("OpenAI-compatible", "", "Custom HTTPS endpoint")
 }
 

@@ -45,6 +45,14 @@ object AiApi {
         else -> "The provider answered with an error (HTTP $code)."
     }
 
+    internal const val SIE_RECOMMENDED_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    private val sieChatModels = setOf(
+        SIE_RECOMMENDED_MODEL,
+        "Qwen/Qwen3.8-27B-FP8",
+        "Qwen/Qwen3.5-4B",
+        "zai-org/GLM-5.3-Flash:relay",
+    )
+
     internal fun parse(kind: ProviderKind, body: String): List<AiModel> {
         val out = ArrayList<AiModel>()
         val json = JSONObject(body)
@@ -72,6 +80,10 @@ object AiApi {
                 val item = arr.getJSONObject(i)
                 val id = item.optString("id")
                 if (id.isBlank()) continue
+                if (kind == ProviderKind.SIE) {
+                    if (id in sieChatModels) out.add(AiModel(id, voice = false, chat = true))
+                    continue
+                }
                 val declared = item.optJSONArray("dialo_capabilities")
                 if (declared != null) {
                     val capabilities = (0 until declared.length()).map { declared.optString(it) }.toSet()

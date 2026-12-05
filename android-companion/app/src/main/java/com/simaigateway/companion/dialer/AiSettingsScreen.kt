@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -285,10 +286,11 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
     val c = LocalDialerColors.current
     val scope = rememberCoroutineScope()
     val existing = remember { AiStore.provider(existingId) }
+    val uriHandler = LocalUriHandler.current
 
-    var kind by remember { mutableStateOf(existing?.kind ?: ProviderKind.GEMINI) }
-    var name by remember { mutableStateOf(existing?.name ?: ProviderKind.GEMINI.label) }
-    var baseUrl by remember { mutableStateOf(existing?.baseUrl ?: ProviderKind.GEMINI.defaultBase) }
+    var kind by remember { mutableStateOf(existing?.kind ?: ProviderKind.SIE) }
+    var name by remember { mutableStateOf(existing?.name ?: ProviderKind.SIE.label) }
+    var baseUrl by remember { mutableStateOf(existing?.baseUrl ?: ProviderKind.SIE.defaultBase) }
     var key by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -296,17 +298,23 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
     var canSkip by remember { mutableStateOf(false) }
 
     fun pickKind(k: ProviderKind) {
+        if (busy || k == kind) return
         if (name.isBlank() || name == kind.label) name = k.label
-        kind = k; baseUrl = k.defaultBase; error = null
+        kind = k
+        baseUrl = k.defaultBase
+        key = ""
+        showKey = false
+        error = null
+        canSkip = false
     }
 
     fun save(skipCheck: Boolean) {
         val keyToUse = key.trim().ifBlank { existing?.let { AiStore.apiKey(ctx, it.id) }.orEmpty() }
-        val base = baseUrl.trim().trimEnd('/')
+        val base = if (kind == ProviderKind.SIE) kind.defaultBase else baseUrl.trim().trimEnd('/')
         if (keyToUse.isBlank()) { error = "Enter the API key."; return }
         if (!base.startsWith("https://")) { error = "The address must start with https://"; return }
         scope.launch {
-            busy = true; error = null
+            busy = true; error = null; canSkip = false
             val result = withContext(Dispatchers.IO) { AiApi.listModels(kind, base, keyToUse) }
             if (result.isSuccess || skipCheck) {
                 val p = AiProvider(existing?.id ?: java.util.UUID.randomUUID().toString(), name.trim().ifBlank { kind.label }, kind, base)
@@ -349,7 +357,7 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
                     kinds.forEachIndexed { idx, k ->
                         CardRow(idx, kinds.size, Modifier.clickable { pickKind(k) }, dividerInset = 24) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(kind == k, { pickKind(k) }, colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.subtext))
+                                RadioButton(kind == k, { pickKind(k) }, enabled = !busy, colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.subtext))
                                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
                                     Text(k.label, fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(k.blurb, fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -371,7 +379,7 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
                         keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (kind != ProviderKind.GEMINI) {
+                    if (kind != ProviderKind.GEMINI && kind != ProviderKind.SIE) {
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = { baseUrl = it; error = null },
@@ -385,6 +393,7 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
                     }
                     OutlinedTextField(
                         value = key,
+                        enabled = !busy,
                         onValueChange = { key = it; error = null },
                         singleLine = true,
                         modifier = Modifier
@@ -406,6 +415,21 @@ private fun ProviderEditor(existingId: String?, onDone: () -> Unit) {
                             }
                         }
                     )
+                    val keyUrl = kind.apiKeyUrl
+                    if (keyUrl != null) {
+                        TextButton(enabled = !busy, onClick = {
+                            showKey = false
+                            runCatching { uriHandler.openUri(keyUrl) }.onFailure {
+                                error = "Couldn't open the API key page."
+                            }
+                        }) { Text("Get API key") }
+                    }
+                    val keyHelp = when (kind) {
+                        ProviderKind.SIE -> "In the Superlinked Console, create a US-region key with Inference scope."
+                        ProviderKind.COMPATIBLE -> "Get a key and HTTPS endpoint from your provider."
+                        else -> null
+                    }
+                    keyHelp?.let { Text(it, fontSize = 13.sp, color = c.subtext) }
                     Text("Encrypted on this device", fontSize = 12.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -435,14 +459,14 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val c = LocalDialerColors.current
     val scope = rememberCoroutineScope()
-    val providers = AiStore.providers
+    val providers = AiStore.providers.filter { role == ModelRole.CHAT || it.kind != ProviderKind.SIE }
     val current = AiStore.selection(role)
 
-    var providerId by remember { mutableStateOf(current?.providerId ?: providers.firstOrNull()?.id) }
+    var providerId by remember { mutableStateOf(current?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.firstOrNull()?.id) }
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val provider = AiStore.provider(providerId)
+    val provider = providers.firstOrNull { it.id == providerId }
 
     fun choose(model: String) {
         val id = provider?.id ?: return
@@ -471,7 +495,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
             }
         }
         .filter { trimmedQuery.isEmpty() || it.id.contains(trimmedQuery, ignoreCase = true) }
-    val canUseCustom = trimmedQuery.isNotEmpty() && provider != null && shown.none { it.id.equals(trimmedQuery, ignoreCase = true) }
+    val canUseCustom = trimmedQuery.isNotEmpty() && provider != null && provider.kind != ProviderKind.SIE && shown.none { it.id.equals(trimmedQuery, ignoreCase = true) }
 
     Surface(Modifier.fillMaxSize(), color = c.bg) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -506,7 +530,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                     DialerSearchBar(
                         query = query,
                         onQueryChange = { query = it },
-                        placeholder = "Search or enter model name",
+                        placeholder = if (provider?.kind == ProviderKind.SIE) "Search models" else "Search or enter model name",
                         onClose = { query = "" }
                     )
                     Spacer(Modifier.height(6.dp))
@@ -540,7 +564,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                 if (shown.isEmpty() && !busy && !canUseCustom) item {
                     CardRow(0, 1) {
                         Text(
-                            if (AiStore.models(providerId.orEmpty()).isEmpty()) "No models loaded · Tap reload or enter a name"
+                            if (AiStore.models(providerId.orEmpty()).isEmpty()) "No models loaded · Tap reload"
                             else "No ${role.label.lowercase()} models match",
                             color = c.subtext, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)
@@ -552,7 +576,12 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                     CardRow(i, shown.size, Modifier.clickable { choose(m.id) }, dividerInset = 24) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected, { choose(m.id) }, colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.subtext))
-                            Text(m.id, fontSize = 15.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
+                            Column(Modifier.padding(start = 8.dp)) {
+                                Text(m.id, fontSize = 15.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (provider?.kind == ProviderKind.SIE && m.id == AiApi.SIE_RECOMMENDED_MODEL) {
+                                    Text("Recommended", fontSize = 13.sp, color = c.subtext)
+                                }
+                            }
                         }
                     }
                 }
