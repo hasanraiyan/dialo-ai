@@ -29,6 +29,10 @@ router = APIRouter(tags=["oauth"])
 
 
 def _base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    if proto in {"http", "https"} and (host or request.url.netloc):
+        return f"{proto}://{host or request.url.netloc}".rstrip("/")
     return str(request.base_url).rstrip("/")
 
 

@@ -1,12 +1,13 @@
 from contextlib import suppress
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from app.auth.http import Current, Db
+from app.db.session import Database
 from app.gateway.models import Device
 from app.gateway.schemas import (
     CallEventIn,
@@ -171,7 +172,7 @@ async def reconcile_device_endpoint(
 
 
 @router.websocket("/device/ws")
-async def device_websocket_endpoint(ws: WebSocket, db: Db) -> None:
+async def device_websocket_endpoint(ws: WebSocket) -> None:
     token = ws.headers.get("x-device-token") or ws.query_params.get("token")
     if not token:
         auth = ws.headers.get("authorization", "")
@@ -181,7 +182,9 @@ async def device_websocket_endpoint(ws: WebSocket, db: Db) -> None:
     if not token:
         await ws.close(code=4401)
         return
-    device = await authenticate_device(db, token.strip())
+    database = cast(Database, ws.app.state.database)
+    async with database.sessions() as db:
+        device = await authenticate_device(db, token.strip())
     if device is None:
         await ws.close(code=4401)
         return
@@ -205,7 +208,9 @@ async def device_websocket_endpoint(ws: WebSocket, db: Db) -> None:
                 raw_data = msg.get("data")
                 if isinstance(raw_data, dict):
                     hb = DeviceHeartbeatRequest.model_validate(raw_data)
-                    _, pending = await sync_device_readiness(db, device, hb, online=True)
+                    async with database.sessions() as db:
+                        merged = await db.merge(device)
+                        _, pending = await sync_device_readiness(db, merged, hb, online=True)
                     if pending:
                         await ws.send_json(
                             {
@@ -218,18 +223,23 @@ async def device_websocket_endpoint(ws: WebSocket, db: Db) -> None:
                 raw_data = msg.get("data")
                 if isinstance(raw_call_id, str) and isinstance(raw_data, dict):
                     ev = CallEventIn.model_validate(raw_data)
-                    await record_call_event(db, device, UUID(raw_call_id), ev)
+                    async with database.sessions() as db:
+                        merged = await db.merge(device)
+                        await record_call_event(db, merged, UUID(raw_call_id), ev)
             elif msg_type == "call_result":
                 raw_call_id = msg.get("call_id")
                 raw_data = msg.get("data")
                 if isinstance(raw_call_id, str) and isinstance(raw_data, dict):
                     res = CallResultIn.model_validate(raw_data)
-                    await store_call_result(db, device, UUID(raw_call_id), res)
+                    async with database.sessions() as db:
+                        merged = await db.merge(device)
+                        await store_call_result(db, merged, UUID(raw_call_id), res)
     except WebSocketDisconnect:
         pass
     finally:
         hub.unregister(device.id, ws)
-        await set_device_offline(db, device.id)
+        async with database.sessions() as db:
+            await set_device_offline(db, device.id)
         if ws.client_state != WebSocketState.DISCONNECTED:
             with suppress(Exception):
                 await ws.close()
