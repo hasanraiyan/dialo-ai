@@ -474,6 +474,10 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     fun choose(model: String) {
         val id = provider?.id ?: return
         AiStore.select(ctx, role, AiSelection(id, model.trim()))
+        if (role == ModelRole.EMBEDDING) {
+            CallRecords.init(ctx)
+            com.simaigateway.companion.dialer.search.CallSearchIndex.backfillAsync(ctx, CallRecords.list)
+        }
     }
 
     fun refresh() {

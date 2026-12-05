@@ -323,12 +323,25 @@ class CallSearchIndex(private val storage: CallIndexStorage? = null) {
         val bestPerCall = HashMap<String, CallSearchHit>()
 
         // 1. Semantic vector search if embedder & matching indexed vectors are available
-        val queryVec = if (embedder != null) {
+        var queryVec: FloatArray? = null
+        if (embedder != null) {
+            val needsBackfill = synchronized(this) {
+                records.isNotEmpty() && (entries.isEmpty() || activeModelKey != embedder.modelKey())
+            }
+            if (needsBackfill) {
+                backfill(records, embedder)
+            }
             val hasVectors = synchronized(this) {
                 entries.isNotEmpty() && activeModelKey == embedder.modelKey()
             }
-            if (hasVectors) embedder.embed(listOf(clean)).getOrNull()?.firstOrNull() else null
-        } else null
+            if (hasVectors) {
+                val res = embedder.embed(listOf(clean))
+                res.onFailure { err ->
+                    try { android.util.Log.w("CallSearchIndex", "Query embedding failed: ${err.message}") } catch (_: Throwable) {}
+                }
+                queryVec = res.getOrNull()?.firstOrNull()
+            }
+        }
 
         if (queryVec != null) {
             val snapshot = synchronized(this) { entries.toList() }

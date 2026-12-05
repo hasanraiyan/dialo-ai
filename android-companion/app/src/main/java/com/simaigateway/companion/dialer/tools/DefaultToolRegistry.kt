@@ -497,13 +497,14 @@ object DefaultToolRegistry {
                         com.simaigateway.companion.dialer.CallRecords.init(context)
                         val query = args.optString("query")
                         val limit = args.optInt("limit", 10).coerceIn(1, 20)
-                        val hits = com.simaigateway.companion.dialer.search.CallSearchIndex.shared(context)
-                            .search(
-                                query = query,
-                                records = com.simaigateway.companion.dialer.CallRecords.list,
-                                embedder = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(context),
-                                limit = limit,
-                            )
+                        val embedder = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(context)
+                        val index = com.simaigateway.companion.dialer.search.CallSearchIndex.shared(context)
+                        val hits = index.search(
+                            query = query,
+                            records = com.simaigateway.companion.dialer.CallRecords.list,
+                            embedder = embedder,
+                            limit = limit,
+                        )
                         val arr = org.json.JSONArray()
                         hits.forEach { hit ->
                             arr.put(
@@ -517,7 +518,10 @@ object DefaultToolRegistry {
                                     .put("semantic", hit.semantic)
                             )
                         }
-                        JSONObject().put("matches", arr)
+                        JSONObject()
+                            .put("matches", arr)
+                            .put("embedding_configured", embedder != null)
+                            .put("indexed_records", index.indexedRecordCount())
                     }
                 },
             )
