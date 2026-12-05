@@ -195,6 +195,7 @@ object ChatClient {
                 .header("x-goog-api-key", key).post(body.toString().toRequestBody(JSON)).build()
         } else {
             val body = JSONObject().put("model", model).put("stream", true).put("messages", openAiMessages(system, turns, latestUser, image))
+            if (p.kind == ProviderKind.SIE) body.put("max_tokens", AiApi.sieOutputLimit(model))
             if (tools.isNotEmpty()) body.put("tools", JSONArray().apply {
                 tools.forEach { put(JSONObject().put("type", "function").put("function", toolJson(it, upper = false))) }
             })
@@ -932,7 +933,11 @@ object AssistantChat {
                 streaming = null
                 if (stopRequested) break
                 val output = result.getOrElse {
-                    fail(it.message ?: "The model request failed.", retryable = activeImage != null || it !is TemporaryModelFailure)
+                    fail(
+                        it.message ?: "The model request failed.",
+                        retryable = activeImage != null || it !is TemporaryModelFailure,
+                        partialText = (it as? ChatStreamException)?.partialText.orEmpty(),
+                    )
                     return
                 }
                 val allowedTools = roundTools.mapTo(mutableSetOf()) { it.name }
@@ -1275,14 +1280,15 @@ object AssistantChat {
             }
         }
 
-        private suspend fun fail(reason: String, retryable: Boolean = true) {
+        private suspend fun fail(reason: String, retryable: Boolean = true, partialText: String = "") {
             val run = thread.run ?: return
             if (run.status == ChatRunStatus.APPLYING) {
                 storageError = reason
                 return
             }
+            val partial = partialText.takeIf { it.isNotBlank() }?.let { ChatMsg(role = "assistant", text = it, runId = run.id) }
             val next = thread.copy(
-                messages = thread.messages + ChatMsg(role = "assistant", text = reason, error = true, runId = run.id),
+                messages = thread.messages + listOfNotNull(partial, ChatMsg(role = "assistant", text = reason, error = true, runId = run.id)),
                 run = run.copy(status = if (retryable) ChatRunStatus.FAILED else ChatRunStatus.CANCELLED)
             )
             saveRunCheckpoint(next)

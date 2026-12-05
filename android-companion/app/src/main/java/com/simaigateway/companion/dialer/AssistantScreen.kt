@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -321,11 +322,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
         snapshotFlow { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
             .collect { atBottom -> if (atBottom) followLatest = true }
     }
-    val tail = msgs.lastOrNull()?.text?.length ?: 0
-    val voiceViewportHeight = if (voiceOpen) listState.layoutInfo.viewportSize.height else 0
-    LaunchedEffect(threadId, voiceOpen, msgs.size, tail, followLatest, voiceViewportHeight) {
-        if ((voiceOpen || followLatest) && msgs.isNotEmpty()) listState.scrollToConversationEnd(msgs.lastIndex)
-    }
+    FollowConversationEnd(listState, threadId, msgs.lastIndex, voiceOpen || followLatest)
 
     Surface(Modifier.fillMaxSize(), color = c.bg) {
         Box(Modifier.fillMaxSize()) {
@@ -579,11 +576,35 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
     }
 }
 
+@Composable
+internal fun FollowConversationEnd(
+    listState: LazyListState,
+    threadId: String,
+    lastIndex: Int,
+    enabled: Boolean = true,
+) {
+    LaunchedEffect(listState, threadId, lastIndex, enabled) {
+        if (!enabled || lastIndex < 0) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            if (lastIndex < layout.totalItemsCount) layout.remainingToConversationEnd(lastIndex) else 0
+        }.collect { remaining ->
+            when {
+                remaining == null -> listState.scrollToItem(lastIndex)
+                remaining > 0 -> listState.scrollBy(remaining.toFloat())
+            }
+        }
+    }
+}
+
+private fun LazyListLayoutInfo.remainingToConversationEnd(lastIndex: Int): Int? {
+    val last = visibleItemsInfo.lastOrNull { it.index == lastIndex } ?: return null
+    return last.offset + last.size + afterContentPadding - viewportEndOffset
+}
+
 private suspend fun LazyListState.scrollToConversationEnd(lastIndex: Int) {
-    scrollToItem(lastIndex)
-    val layout = layoutInfo
-    val last = layout.visibleItemsInfo.lastOrNull { it.index == lastIndex } ?: return
-    val remaining = last.offset + last.size + layout.afterContentPadding - layout.viewportEndOffset
+    if (layoutInfo.remainingToConversationEnd(lastIndex) == null) scrollToItem(lastIndex)
+    val remaining = layoutInfo.remainingToConversationEnd(lastIndex) ?: return
     if (remaining > 0) scrollBy(remaining.toFloat())
 }
 
@@ -1049,7 +1070,7 @@ private fun AssistantMessage(m: ChatMsg, markdown: Markwon) {
         if (m.streaming && m.text.isEmpty()) Thinking()
         if (m.text.isNotEmpty()) {
             if (m.error) Text(m.text, fontSize = 15.sp, color = c.red)
-            else DialoMarkdown(m.text, markdown)
+            else DialoMarkdown(m.text, markdown, streaming = m.streaming)
         }
         if (!m.streaming && !m.error && m.text.isNotEmpty()) {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {

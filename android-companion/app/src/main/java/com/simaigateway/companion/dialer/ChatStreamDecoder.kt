@@ -9,6 +9,7 @@ internal sealed class ChatStreamDecoder(private val onDelta: (String) -> Unit) {
     private val text = StringBuilder()
     private var finished = false
     private var canExecuteTools = true
+    private var hitOutputLimit = false
 
     protected fun append(delta: String?) {
         if (delta.isNullOrEmpty()) return
@@ -16,7 +17,8 @@ internal sealed class ChatStreamDecoder(private val onDelta: (String) -> Unit) {
         onDelta(delta)
     }
 
-    protected fun finish(usable: Boolean) {
+    protected fun finish(usable: Boolean, outputLimited: Boolean = false) {
+        hitOutputLimit = hitOutputLimit || outputLimited
         finished = true
         canExecuteTools = canExecuteTools && usable
     }
@@ -28,8 +30,14 @@ internal sealed class ChatStreamDecoder(private val onDelta: (String) -> Unit) {
     protected abstract fun toolCalls(): List<ToolCallReq>
 
     fun result(): ModelOutput {
+        if (hitOutputLimit) {
+            throw ChatStreamException("The model reached its output limit before finishing.", text.toString())
+        }
+        if (!finished) {
+            throw ChatStreamException("The provider stream ended before the reply was complete.", text.toString())
+        }
         val calls = toolCalls()
-        if (calls.isNotEmpty() && (!finished || !canExecuteTools)) {
+        if (calls.isNotEmpty() && !canExecuteTools) {
             throw ChatStreamException("The provider did not finish its tool request. Retry the chat turn.")
         }
         if (calls.any { it.name.isBlank() } || calls.map { it.id }.toSet().size != calls.size) {
@@ -45,7 +53,7 @@ internal class GeminiChatStream(onDelta: (String) -> Unit) : ChatStreamDecoder(o
     override fun accept(payload: JSONObject) {
         val candidate = payload.optJSONArray("candidates")?.optJSONObject(0) ?: return
         val reason = candidate.opt("finishReason") as? String
-        if (!reason.isNullOrBlank()) finish(reason == "STOP")
+        if (!reason.isNullOrBlank()) finish(reason == "STOP", outputLimited = reason == "MAX_TOKENS")
         val parts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: return
         for (index in 0 until parts.length()) {
             val part = parts.optJSONObject(index) ?: continue
@@ -83,7 +91,9 @@ internal class OpenAiChatStream(onDelta: (String) -> Unit) : ChatStreamDecoder(o
     override fun accept(payload: JSONObject) {
         val choice = payload.optJSONArray("choices")?.optJSONObject(0) ?: return
         val reason = choice.opt("finish_reason") as? String
-        if (!reason.isNullOrBlank()) finish(reason == "tool_calls" || reason == "stop" || reason == "function_call")
+        if (!reason.isNullOrBlank()) {
+            finish(reason in setOf("tool_calls", "stop", "function_call"), outputLimited = reason == "length")
+        }
         val delta = choice.optJSONObject("delta") ?: return
         append(delta.opt("content") as? String)
 
@@ -112,4 +122,4 @@ internal class OpenAiChatStream(onDelta: (String) -> Unit) : ChatStreamDecoder(o
     }
 }
 
-internal class ChatStreamException(message: String) : Exception(message)
+internal class ChatStreamException(message: String, val partialText: String = "") : Exception(message)

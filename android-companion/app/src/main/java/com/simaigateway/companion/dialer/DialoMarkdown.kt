@@ -11,7 +11,13 @@ import android.text.style.LeadingMarginSpan
 import android.text.style.LineHeightSpan
 import android.util.TypedValue
 import android.widget.TextView
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -31,6 +37,9 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tables.TableTheme
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableBody
+import org.commonmark.node.Document
 import org.commonmark.node.ThematicBreak
 
 @Composable
@@ -96,30 +105,82 @@ internal fun rememberDialoMarkdown(onInternalLink: ((String) -> Boolean)? = null
     }
 }
 
-@Composable
-internal fun DialoMarkdown(text: String, markwon: Markwon, normalizeMath: Boolean = true) {
-    val colors = LocalDialerColors.current
-    val markdown = remember(text, normalizeMath) { if (normalizeMath) normalizeChatMath(text) else text }
+private data class MarkdownBlock(val content: Spanned, val columns: Int = 0)
 
+@Composable
+internal fun DialoMarkdown(
+    text: String,
+    markwon: Markwon,
+    normalizeMath: Boolean = true,
+    streaming: Boolean = false,
+) {
+    val markdown = remember(text, normalizeMath) { if (normalizeMath) normalizeChatMath(text) else text }
+    val blocks = remember(text, markdown, markwon, streaming) {
+        try {
+            val root = markwon.parse(markdown)
+            buildList {
+                var prose = Document()
+                while (root.firstChild != null) {
+                    val node = checkNotNull(root.firstChild)
+                    node.unlink()
+                    if (node is TableBlock) {
+                        if (prose.firstChild != null) {
+                            add(MarkdownBlock(markwon.render(prose)))
+                            prose = Document()
+                        }
+                        if (streaming && root.firstChild == null &&
+                            !markdown.endsWith('\n') && !markdown.trimEnd().endsWith('|')
+                        ) {
+                            (node.lastChild as? TableBody)?.lastChild?.unlink()
+                        }
+                        val header = node.firstChild?.firstChild
+                        val columns = generateSequence(header?.firstChild) { it.next }.count()
+                        val table = Document().apply { appendChild(node) }
+                        add(MarkdownBlock(markwon.render(table), columns))
+                    } else {
+                        prose.appendChild(node)
+                    }
+                }
+                if (prose.firstChild != null) add(MarkdownBlock(markwon.render(prose)))
+            }
+        } catch (_: RuntimeException) {
+            listOf(MarkdownBlock(android.text.SpannedString(text)))
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (block in blocks) {
+            if (block.columns == 0) {
+                MarkdownText(block.content, markwon, Modifier.fillMaxWidth())
+            } else {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val tableWidth = maxOf(maxWidth, 144.dp * block.columns)
+                    val scroll = rememberScrollState()
+                    MarkdownText(block.content, markwon, Modifier.horizontalScroll(scroll).width(tableWidth))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownText(content: Spanned, markwon: Markwon, modifier: Modifier) {
+    val colors = LocalDialerColors.current
     AndroidView(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         factory = { viewContext ->
             TextView(viewContext).apply {
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 setTextIsSelectable(true)
+                isHorizontalScrollBarEnabled = false
             }
         },
         update = { view ->
             view.setTextColor(colors.text.toArgb())
-            val content = markwon to markdown
-            if (view.tag != content) {
-                try {
-                    markwon.setMarkdown(view, markdown)
-                } catch (_: RuntimeException) {
-                    view.text = text
-                }
-                view.tag = content
+            val rendered = markwon to content
+            if (view.tag != rendered) {
+                markwon.setParsedMarkdown(view, content)
+                view.tag = rendered
             }
         }
     )

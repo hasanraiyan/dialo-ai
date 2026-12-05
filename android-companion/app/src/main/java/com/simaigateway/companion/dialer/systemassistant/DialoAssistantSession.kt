@@ -120,6 +120,7 @@ import com.simaigateway.companion.dialer.DialerActivity
 import com.simaigateway.companion.dialer.DialerPrefs
 import com.simaigateway.companion.dialer.DialerTheme
 import com.simaigateway.companion.dialer.DialoMarkdown
+import com.simaigateway.companion.dialer.FollowConversationEnd
 import com.simaigateway.companion.dialer.DialoVoicePhase
 import com.simaigateway.companion.dialer.DialoVoiceSession
 import com.simaigateway.companion.dialer.LocalDialerColors
@@ -670,13 +671,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
 
         val listState = rememberLazyListState()
         val markdown = rememberDialoMarkdown()
-        val tail = msgs.lastOrNull()?.text?.length ?: 0
-
-        LaunchedEffect(threadId, msgs.size, tail) {
-            if (msgs.isNotEmpty()) {
-                listState.scrollToItem(msgs.lastIndex)
-            }
-        }
+        FollowConversationEnd(listState, threadId, msgs.lastIndex)
 
         fun requestVoiceStart() {
             micPermissionError = false
@@ -1256,7 +1251,7 @@ private fun CompactAssistantBubble(m: ChatMsg, markdown: io.noties.markwon.Markw
             if (m.error) {
                 Text(m.text, fontSize = 14.sp, color = c.red)
             } else {
-                DialoMarkdown(m.text, markdown)
+                DialoMarkdown(m.text, markdown, streaming = m.streaming)
             }
         }
         if (!m.streaming && !m.error && m.text.isNotEmpty()) {

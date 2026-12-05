@@ -39,6 +39,24 @@ class CloudChatGatewayContractTest {
     }
 
     @Test
+    fun `output limit is reported with the partial text even after DONE`() {
+        val decoder = OpenAiChatStream {}
+        decoder.accept(JSONObject("""{"choices":[{"delta":{"content":"Half a table"},"finish_reason":"length"}]}"""))
+        decoder.end()
+        val error = assertThrows(ChatStreamException::class.java) { decoder.result() }
+        assertEquals("Half a table", error.partialText)
+        assertTrue(error.message.orEmpty().contains("output limit"))
+    }
+
+    @Test
+    fun `stream ending without a finish marker preserves partial text`() {
+        val decoder = OpenAiChatStream {}
+        decoder.accept(JSONObject("""{"choices":[{"delta":{"content":"Partial reply"}}]}"""))
+        val error = assertThrows(ChatStreamException::class.java) { decoder.result() }
+        assertEquals("Partial reply", error.partialText)
+    }
+
+    @Test
     fun `Dialo session and quota failures carry readable errors`() {
         assertEquals(
             "Sign in to Dialo and try again.",

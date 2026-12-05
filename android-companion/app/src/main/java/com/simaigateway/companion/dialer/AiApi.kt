@@ -46,12 +46,14 @@ object AiApi {
     }
 
     internal const val SIE_RECOMMENDED_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-    private val sieChatModels = setOf(
-        SIE_RECOMMENDED_MODEL,
-        "Qwen/Qwen3.8-27B-FP8",
-        "Qwen/Qwen3.5-4B",
-        "zai-org/GLM-5.3-Flash:relay",
+    private val sieOutputLimits = mapOf(
+        SIE_RECOMMENDED_MODEL to 32_768,
+        "Qwen/Qwen3.8-27B-FP8" to 4_096,
+        "Qwen/Qwen3.5-4B" to 4_096,
+        "zai-org/GLM-5.3-Flash:relay" to 32_768,
     )
+
+    internal fun sieOutputLimit(model: String) = sieOutputLimits[model] ?: 4_096
 
     internal fun parse(kind: ProviderKind, body: String): List<AiModel> {
         val out = ArrayList<AiModel>()
@@ -81,7 +83,7 @@ object AiApi {
                 val id = item.optString("id")
                 if (id.isBlank()) continue
                 if (kind == ProviderKind.SIE) {
-                    if (id in sieChatModels) out.add(AiModel(id, voice = false, chat = true))
+                    if (id in sieOutputLimits) out.add(AiModel(id, voice = false, chat = true))
                     continue
                 }
                 val declared = item.optJSONArray("dialo_capabilities")
