@@ -505,11 +505,11 @@ object DeviceConnection {
                         } else {
                             val slice = rec.transcript.drop(startIdx).take(limit)
                             val entries = JSONArray()
-                            slice.forEach { line ->
+                            slice.forEachIndexed { idx, line ->
                                 entries.put(
                                     JSONObject()
                                         .put("speaker", line.who)
-                                        .put("offset_ms", (line.at - rec.startedAt).coerceAtLeast(0L))
+                                        .put("turn_index", startIdx + idx)
                                         .put("text", line.text)
                                 )
                             }
