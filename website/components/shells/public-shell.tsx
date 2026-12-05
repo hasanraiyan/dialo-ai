@@ -107,6 +107,9 @@ export function PublicShell({ children }: PublicShellProps) {
                 </SheetContent>
               </Sheet>
             </div>
+            <Link href="/dashboard" className={cn(buttonVariants(), "min-h-11 px-4")}>
+              Log in
+            </Link>
           </div>
         </div>
       </header>

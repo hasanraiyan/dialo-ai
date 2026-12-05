@@ -79,6 +79,7 @@ test("public pages fit all viewport widths and support keyboard navigation", asy
 
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto("/");
+  await expect(page.getByRole("banner").getByRole("link", { name: "Log in", exact: true })).toHaveAttribute("href", "/dashboard");
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
   await page.keyboard.press("Enter");
