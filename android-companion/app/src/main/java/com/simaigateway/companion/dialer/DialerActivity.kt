@@ -108,6 +108,9 @@ class DialerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DialerPrefs.init(this)
         BlockingStore.init(this)
+        if (com.simaigateway.companion.dialer.remote.DeviceConnection.isRemoteCallingEnabled(this)) {
+            startService(Intent(this, com.simaigateway.companion.dialer.remote.RemoteCallService::class.java))
+        }
         prefill = intent?.data?.takeIf { it.scheme == "tel" }?.schemeSpecificPart?.let { android.net.Uri.decode(it) } ?: ""
         aiRecordId = if (savedInstanceState == null) aiRecordFrom(intent)
             else savedInstanceState.getString(STATE_AI_RECORD)
