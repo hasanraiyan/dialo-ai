@@ -8,6 +8,38 @@ Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android'
 
 **Dialo Cloud is deprecated due to high response latency and has no planned release.** Android uses bring your own key (BYOK).
 
+## Integration with Superlinked SIE
+
+Dialo uses [Superlinked Inference Engine (SIE)](https://superlinked.com/docs) for streaming Android chat and model-directed tool calls. A user can ask Dialo a question, let the model request an available Android tool, and get an answer based on the tool result. SIE runs inference while Dialo handles conversation state, tool permissions, and device actions.
+
+Android connects directly to SIE's OpenAI-compatible API with the user's own key. The app stores the key in its Android Keystore-backed encrypted store. No shared hackathon key or Dialo Cloud account is required. [SIE integration reference](https://superlinked.com/docs/integrations)
+
+### Set up SIE on Android
+
+1. Sign in to the [Superlinked Console](https://console.superlinked.com/), open **API keys**, and create a US-region key with **Inference** scope. Copy the key when it is shown. [Serverless quickstart](https://superlinked.com/serverless/quickstart) · [Region and account guidance](https://superlinked.com/docs/cloud/faq)
+2. In Dialo, go to **Settings → AI → Add provider → Superlinked SIE**. **Get API key** opens the same official console. The preset uses `https://api.superlinked.com/v1`.
+3. Paste your key into **API key**, then tap **Save and load models**. This checks access by listing models.
+4. Return to **Settings → AI → Chat**, pick **Superlinked SIE**, and choose **DeepSeek Flash** or one of the other tested chat models. Open Dialo chat and send a message. Usage is tracked in your Superlinked account.
+
+### Models tested with streaming tool calls
+
+| Model | SIE model ID |
+| --- | --- |
+| **DeepSeek Flash** (recommended) | `deepseek-ai/DeepSeek-V4.1-Flash-1017` |
+| Qwen 27B | `Qwen/Qwen3.8-27B-FP8` |
+| Qwen 4B | `Qwen/Qwen3.5-4B` |
+| GLM Flash | `zai-org/GLM-5.3-Flash:relay` |
+
+Each model returned a streamed function call in a direct API probe using a synthetic tool. Account access and rollout can affect which models appear in the picker. The SIE preset focuses on text chat. Live voice and image generation/editing are configured separately. An additional API probe also verified streamed tool calling with `zai-org/GLM-5.4`. It is not part of the preset's current model list.
+
+### Demo walkthrough
+
+1. Show the SIE provider preset, its **Get API key** link, and the selected chat model. Keep the key masked.
+2. Ask a simple question and show the response streaming in Dialo.
+3. Ask Dialo to find an item in a demo text file already imported into the Library, with Library tools enabled. Show the tool step and the answer based on the file contents. This demonstrates SIE tool calling and Dialo's on-device tool execution in the same conversation.
+
+SIE also exposes models for document search, reranking, OCR, and transcription. Examples from the configured account's catalogue include `BAAI/bge-m3`, `Qwen/Qwen3-Reranker-0.6B`, `docling:ocr`, and `openai/whisper-large-v3-turbo`. These are candidates for future features and are outside the Android SIE chat picker. [SIE documentation and model catalogue](https://superlinked.com/docs)
+
 ## Repository Structure
 
 ```text
@@ -34,6 +66,7 @@ dialo/
 
 ### 3. Multimodal Assistant (Chat & Real-Time Voice)
 - **Multi-Provider Support (`AiStore`, `AiApi`)**:
+  - **Superlinked SIE** — streaming text chat and tool calling with a personal SIE key
   - **Google Gemini** (`https://generativelanguage.googleapis.com`) — Gemini Live (`bidiGenerateContent`), chat, and image models
   - **OpenAI** (`https://api.openai.com/v1`) — Realtime, GPT chat, and image models
   - **OpenAI-Compatible** — Any custom HTTPS endpoint

@@ -143,6 +143,33 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
                         }
                     }
                 }
+                item { SectionLabel("Providers") }
+                val addProviderRowIndex = providers.size.coerceAtLeast(1)
+                val providerRowCount = addProviderRowIndex + 1
+                if (providers.isEmpty()) item {
+                    CardRow(0, providerRowCount) {
+                        Text("No provider yet · Add one to pick models", fontSize = 14.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp))
+                    }
+                }
+                items(providers.size) { i ->
+                    val p = providers[i]
+                    val n = AiStore.models(p.id).size
+                    CardRow(i, providerRowCount, Modifier.clickable { openProvider(p.id) }) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
+                            Text(p.name, fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${p.kind.label} · " + if (n > 0) "$n models" else "Models not loaded", fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                item {
+                    CardRow(addProviderRowIndex, providerRowCount, Modifier.clickable { openProvider(null) }) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Add, null, tint = c.accent)
+                            Text("Add provider", fontSize = 16.sp, color = c.accent, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
                 item { SectionLabel("Models") }
                 item {
                     val roles = ModelRole.entries
@@ -246,33 +273,6 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
 
                 item { SystemAssistantSettingsSection() }
 
-                item { SectionLabel("Providers") }
-                val addProviderRowIndex = providers.size.coerceAtLeast(1)
-                val providerRowCount = addProviderRowIndex + 1
-                if (providers.isEmpty()) item {
-                    CardRow(0, providerRowCount) {
-                        Text("No provider yet · Add one to pick models", fontSize = 14.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp))
-                    }
-                }
-                items(providers.size) { i ->
-                    val p = providers[i]
-                    val n = AiStore.models(p.id).size
-                    CardRow(i, providerRowCount, Modifier.clickable { openProvider(p.id) }) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
-                            Text(p.name, fontSize = 16.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${p.kind.label} · " + if (n > 0) "$n models" else "Models not loaded", fontSize = 13.sp, color = c.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                item {
-                    CardRow(addProviderRowIndex, providerRowCount, Modifier.clickable { openProvider(null) }) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Add, null, tint = c.accent)
-                            Text("Add provider", fontSize = 16.sp, color = c.accent, modifier = Modifier.padding(start = 12.dp))
-                        }
-                    }
-                }
                 item { Spacer(Modifier.height(24.dp)) }
             }
         }
