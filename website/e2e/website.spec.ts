@@ -97,8 +97,8 @@ test("public pages fit all viewport widths and support keyboard navigation", asy
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Overview" }).click();
-  await page.getByRole("main").getByRole("link", { name: "Check beta availability" }).click();
-  await expect(page.getByRole("heading", { name: "Download and beta access" })).toBeVisible();
+  await page.getByRole("main").getByRole("link", { name: "Check Android download status" }).click();
+  await expect(page.getByRole("heading", { name: "Android download" })).toBeVisible();
 });
 
 test("real dashboard and admin sections fit all viewport widths", async ({ page, request }) => {

@@ -8,13 +8,13 @@ import { cn } from "@/lib/utils";
 export const metadata = publicMetadata(
   "/",
   "Dialo | Android assistant and SIM dialer",
-  "Explore Dialo’s native Android assistant, SIM calling, and provider choices. Check the status of the planned Dialo Cloud beta.",
+  "Explore Dialo’s native Android assistant, SIM calling, and bring-your-own-key AI setup.",
 );
 
 const features = [
   { icon: Smartphone, title: "Android assistant", description: "Use chat or voice and authorize supported actions on your device." },
   { icon: Phone, title: "SIM dialer", description: "Make and manage calls through your phone’s SIM and carrier." },
-  { icon: KeyRound, title: "Your choice of AI provider", description: "Connect your own provider key or follow the planned Dialo Cloud beta for managed model access." },
+  { icon: KeyRound, title: "Your choice of AI provider", description: "Connect your own key from a supported AI provider." },
 ];
 
 export default function HomePage() {
@@ -33,7 +33,7 @@ export default function HomePage() {
             </p>
             <div className="flex flex-wrap gap-2.5 sm:gap-3">
               <Link href="/download" className={cn(buttonVariants({ size: "lg" }), "h-auto min-h-11 max-w-full text-sm whitespace-normal")}>
-                Check beta availability <ArrowRight aria-hidden="true" className="size-4" />
+                Check Android download status <ArrowRight aria-hidden="true" className="size-4" />
               </Link>
               <Link href="/features" className={cn(buttonVariants({ size: "lg", variant: "outline" }), "h-auto min-h-11 max-w-full text-sm whitespace-normal")}>
                 Explore features
@@ -46,7 +46,7 @@ export default function HomePage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 sm:mb-6">
           <h2 id="phone-features" className="text-2xl font-semibold tracking-tight sm:text-3xl">What Dialo does</h2>
           <Link href="/cloud" className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-sm text-sm font-semibold text-brand-ink hover:underline hover:underline-offset-4">
-            Compare Cloud and BYOK <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+            AI provider options <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
           </Link>
         </div>
         <ul className="grid divide-y divide-border border-y border-border md:grid-cols-3 md:divide-x md:divide-y-0">

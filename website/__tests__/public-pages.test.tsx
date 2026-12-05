@@ -15,7 +15,7 @@ describe("public website", () => {
     [Home, /android assistant and sim dialer/i],
     [Cloud, "Cloud and BYOK"],
     [Docs, "Documentation"],
-    [Download, "Download and beta access"],
+    [Download, "Android download"],
     [Features, "Features"],
     [Privacy, "Privacy policy draft"],
     [Support, "Support"],
@@ -25,14 +25,14 @@ describe("public website", () => {
     expect(screen.getByRole("heading", { level: 1, name: heading })).toBeVisible();
   });
 
-  it("routes the primary CTA to truthful beta availability", () => {
+  it("routes the primary CTA to Android download status", () => {
     const { unmount } = render(<Home />);
-    expect(screen.getByRole("link", { name: "Check beta availability" })).toHaveAttribute("href", "/download");
+    expect(screen.getByRole("link", { name: "Check Android download status" })).toHaveAttribute("href", "/download");
     unmount();
 
     render(<Download />);
     expect(screen.getByText(/download link is pending verification/i)).toBeVisible();
-    expect(screen.getByText(/preregistration is currently closed/i)).toBeVisible();
+    expect(screen.getByText(/no planned release/i)).toBeVisible();
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 

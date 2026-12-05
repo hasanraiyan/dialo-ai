@@ -1,5 +1,7 @@
 # Dialo Cloud website
 
+**Product status:** Dialo Cloud is deprecated due to high response latency and has no planned release. Android uses BYOK.
+
 Next.js serves the public site, the account dashboard at `/dashboard`, and the operations console at `/admin`. The dashboards use the FastAPI API under `/api/v1`.
 
 ## Website configuration

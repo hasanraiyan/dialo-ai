@@ -6,6 +6,8 @@ Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android'
 
 ---
 
+**Dialo Cloud is deprecated due to high response latency and has no planned release.** Android uses bring your own key (BYOK).
+
 ## Repository Structure
 
 ```text
