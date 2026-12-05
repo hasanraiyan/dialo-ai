@@ -8,37 +8,63 @@ Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android'
 
 **Dialo Cloud is deprecated due to high response latency and has no planned release.** Android uses bring your own key (BYOK).
 
+## Track 1 Use Case: Agentic Businesses in India
+
+Dialo helps an Indian wholesaler handle credit-extension requests that arrive by phone. In the demo, a kirana retailer calls in Hinglish to request more time to pay an invoice. Dialo captures the invoice, amount and requested date, then flags the request for the owner’s decision. The owner can use Dialo Chat to review the call and approve a calendar follow-up.
+
+[Run the live demo](TRACK1_DEMO.md)
+
+---
+
 ## Integration with Superlinked SIE
 
-Dialo uses [Superlinked Inference Engine (SIE)](https://superlinked.com/docs) for streaming Android chat and model-directed tool calls. A user can ask Dialo a question, let the model request an available Android tool, and get an answer based on the tool result. SIE runs inference while Dialo handles conversation state, tool permissions, and device actions.
+Dialo uses [Superlinked Inference Engine (SIE)](https://superlinked.com/docs) (`https://api.superlinked.com/v1`) as its primary **BYOK (Bring Your Own Key)** inference provider on Android, with all keys encrypted at rest in Android Keystore (`SecretStore`).
 
-Android connects directly to SIE's OpenAI-compatible API with the user's own key. The app stores the key in its Android Keystore-backed encrypted store. No shared hackathon key or Dialo Cloud account is required. [SIE integration reference](https://superlinked.com/docs/integrations)
+### Where SIE is Used in Dialo
+
+| Role in Dialo | Settings Location | API Endpoint | Tested / Supported Models | Used For |
+| --- | --- | --- | --- | --- |
+| **Chat Assistant** | **Settings → AI → Chat assistant** | `POST /chat/completions` | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (recommended), `Qwen/Qwen3.8-27B-FP8`, `Qwen/Qwen3.5-4B`, `zai-org/GLM-5.3-Flash:relay` | Streaming chat, Hinglish/multilingual reasoning, and function/tool calling (`DefaultToolRegistry`) |
+| **Speech-to-Text** | **Settings → AI → Speech-to-text** | `POST /audio/transcriptions` | `nvidia/parakeet-tdt-0.6b-v3`, Whisper/transcribe models | On-demand voice dictation (`VoiceDictation`) in chat |
+| **Embedding Model** | **Settings → AI → Embedding model** | `POST /embeddings` (`CloudEmbeddingClient`) | SIE embedding models (e.g., `BAAI/bge-m3`, `embed` / `bge` / `minilm` / `e5` / `gte-` models) | Semantic search over call records (`CallSearchIndex`) and RAG over PDF/Word/text Library docs (`LibrarySearchIndex`) |
+
+> Live bidirectional voice (`Gemini Live` / `OpenAI Realtime`) and image generation/editing are configured separately under **Settings → AI → Models**.
 
 ### Set up SIE on Android
 
-1. Sign in to the [Superlinked Console](https://console.superlinked.com/), open **API keys**, and create a US-region key with **Inference** scope. Copy the key when it is shown. [Serverless quickstart](https://superlinked.com/serverless/quickstart) · [Region and account guidance](https://superlinked.com/docs/cloud/faq)
-2. In Dialo, go to **Settings → AI → Add provider → Superlinked SIE**. **Get API key** opens the same official console. The preset uses `https://api.superlinked.com/v1`.
-3. Paste your key into **API key**, then tap **Save and load models**. This checks access by listing models.
-4. Return to **Settings → AI → Chat assistant**, pick **Superlinked SIE**, and choose **DeepSeek Flash** or one of the other tested chat models. Optionally, open **Settings → AI → Speech-to-text** to select `nvidia/parakeet-tdt-0.6b-v3` (or another SIE transcription model) for voice dictation. Open Dialo chat and send a message. Usage is tracked in your Superlinked account.
+1. Sign in to the [Superlinked Console](https://console.superlinked.com/), open **API keys**, and create a US-region key with **Inference** scope. [Serverless quickstart](https://superlinked.com/serverless/quickstart) · [Region and account guidance](https://superlinked.com/docs/cloud/faq)
+2. In Dialo, go to **Settings → AI → Add provider → Superlinked SIE** (preset base URL: `https://api.superlinked.com/v1`).
+3. Paste your key into **API key** and tap **Save and load models**.
+4. Under **Settings → AI → Models**, select **Superlinked SIE** for:
+   - **Chat assistant** (e.g., `deepseek-ai/DeepSeek-V4.1-Flash-1017`)
+   - **Speech-to-text** (optional, e.g., `nvidia/parakeet-tdt-0.6b-v3`)
+   - **Embedding model** (e.g., an SIE embedding model) — selecting an embedding model automatically backfills `CallSearchIndex` and `LibrarySearchIndex` in the background. You can also **Reindex** or **Delete** the call search index anytime under **Settings → AI → Call search index**.
 
-### Models tested with streaming tool calls
+---
 
-| Model | SIE model ID |
-| --- | --- |
-| **DeepSeek Flash** (recommended) | `deepseek-ai/DeepSeek-V4.1-Flash-1017` |
-| Qwen 27B | `Qwen/Qwen3.8-27B-FP8` |
-| Qwen 4B | `Qwen/Qwen3.5-4B` |
-| GLM Flash | `zai-org/GLM-5.3-Flash:relay` |
+## Remote Telephony MCP Server (OAuth 2.1 + WebSocket Proxy)
 
-Each model returned a streamed function call in a direct API probe using a synthetic tool. Account access and rollout can affect which models appear in the picker. The SIE preset supports text chat and speech-to-text (`nvidia/parakeet-tdt-0.6b-v3` and `whisper`/`transcribe` models). Live voice and image generation/editing are configured separately. An additional API probe also verified streamed tool calling with `zai-org/GLM-5.4`. It is not part of the preset's current model list.
+Dialo exposes an **MCP (Model Context Protocol)** server in `backend/app/mcp_server/` (`FastMCP` with OAuth 2.1 + PKCE in `backend/app/mcp_oauth/`) so external AI clients (such as ChatGPT or Claude) can place, monitor, and search calls through the user's connected Android phone.
 
-### Demo walkthrough
+### Architecture
 
-1. Show the SIE provider preset, its **Get API key** link, and the selected chat model. Keep the key masked.
-2. Ask a simple question and show the response streaming in Dialo.
-3. Ask Dialo to find an item in a demo text file already imported into the Library, with Library tools enabled. Show the tool step and the answer based on the file contents. This demonstrates SIE tool calling and Dialo's on-device tool execution in the same conversation.
+- **Android Phone = Execution & Encrypted Storage:** The phone maintains a persistent WebSocket (`DeviceConnection.kt` ↔ `DeviceConnectionHub` in `backend/app/gateway/service.py`), executes SIM calls (`RemoteCallDispatcher`), pushes live `call_event` / `call_result` updates, and holds the encrypted `CallRecords` (`ai_calls.enc`) + `CallSearchIndex` (`call_search_index.enc`).
+- **Backend Server = OAuth Gateway & WebSocket Proxy:** Authenticates MCP clients via OAuth 2.1, relays call commands (`make_call`, `cancel_call`) to the phone, and proxies `search_call_history` directly to the phone's encrypted semantic index over WebSocket RPC (`request_device` / `rpc_response`) — falling back to PostgreSQL keyword search only if the phone is offline.
 
-SIE also exposes models for document search, reranking, OCR, and transcription. Transcription models (such as `nvidia/parakeet-tdt-0.6b-v3` and `openai/whisper-large-v3-turbo`) can be selected in **Settings → AI → Models → Speech-to-text** for voice dictation (`VoiceDictation`). Examples from the configured account's catalogue for document search, reranking, and OCR include `BAAI/bge-m3`, `Qwen/Qwen3-Reranker-0.6B`, and `docling:ocr`; these remain candidates for future features and are outside the Android SIE picker. [SIE documentation and model catalogue](https://superlinked.com/docs)
+### Exposed MCP Tools (`backend/app/mcp_server/server.py`)
+
+| MCP Tool | Scope | Description |
+| --- | --- | --- |
+| `list_devices` | `devices:read` | Discover authorized Android phones and SIMs |
+| `get_device_status` | `devices:read` | Check online status, call state, and AI/dialer readiness |
+| `make_call` | `calls:write` | Initiate an asynchronous AI-powered phone call (with device approval support) |
+| `schedule_call` | `calls:write` | Schedule an AI call for a future ISO-8601 timestamp |
+| `get_call_status` | `calls:read` | Check progress of a call by `call_id` |
+| `get_call_result` | `calls:read` | Retrieve structured outcome, summary, key findings, action items, and commitments |
+| `get_call_transcript` | `transcripts:read` | Retrieve paginated speaker-labelled transcript entries |
+| `cancel_call` | `calls:write` | Cancel a scheduled, queued, or active call |
+| `list_calls` | `calls:read` | List calls requested through the authorized connection |
+| `search_call_history` | `calls:read` | Semantic + keyword search over saved AI call notes, summaries, and transcripts (proxies to the phone's `CallSearchIndex` when online, with cloud keyword fallback when offline) |
 
 ## Repository Structure
 
@@ -78,7 +104,12 @@ dialo/
 - Implements Android's `VoiceInteractionService` (`DialoAssistantService`, `DialoSessionService`, `DialoRecognitionService`).
 - Triggered on demand without local wake-word detection, always-on microphone capture, or underlying screen/view-hierarchy scraping.
 
-### 5. Encrypted Virtual File System & Personal Memory
+### 5. Semantic Search & On-Device Document RAG (PDF, Word, Text)
+- **Call History Semantic Search (`CallSearchIndex`)**: Speaker-split transcript, note, and summary chunks embedded via `CloudEmbeddingClient` (`ModelRole.EMBEDDING`), stored in an encrypted binary `ByteBuffer` (`vec_b64`) index (`call_search_index.enc`), with a `0.55` semantic cosine threshold, automatic on-demand backfill, and offline keyword fallback.
+- **PDF & Word (`.docx`) Library RAG (`LibrarySearchIndex`, `DocumentExtractor`)**: Upload `.pdf` (`pdfbox-android`) or `.docx` (`word/document.xml`) files directly from **Chat `+` → Files** or **Library**. Files keep their native `.pdf`/`.docx` names while extracted UTF-8 text is stored encrypted in `VirtualFileSystem` and indexed into `library_search_index.enc` using overlapping, heading-aware chunks with 1-based line ranges.
+- **RAG & Document Tools**: `search_library` (supports direct `file_id`, `path_prefix`, and hybrid semantic + keyword ranking), `list_library_docs`, `get_doc_outline`, `read_library_doc`, `search_call_history`, plus `ls`, `glob`, `grep`, `read_file`, `write_file`, `edit_file`, `delete_file`, and `present_file`.
+
+### 6. Encrypted Virtual File System & Personal Memory
 - **Unified VFS (`VirtualFileSystem`)**: Exposes `/user/` (personal memory), `/workspace/` (thread workspace), and authorized `/library/` paths.
 - **Tink Streaming Encryption**: Backed by `EncryptedFileStore` using Google Tink `StreamingAead` and Android Keystore keys.
 - **Policy-Gated Memory**: Personal memory reads/writes are authorized per turn via `PersonalMemoryPolicy`.
@@ -124,21 +155,33 @@ All Android project files live in `android-companion/`.
 - JDK 17
 - Android SDK (Platform 34)
 
-### Build Debug APK
+### Build & Install Debug APK
 ```bash
 cd android-companion
 ./gradlew assembleDebug
+./gradlew installDebug   # installs onto a connected ADB device
 ```
-On Windows PowerShell:
+On Windows PowerShell (with Android Studio JBR):
 ```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 cd android-companion
-.\gradlew.bat assembleDebug
+.\gradlew.bat installDebug --console=plain
 ```
 
-### Run Unit Tests
+### Run Android Unit Tests
 ```bash
 cd android-companion
 ./gradlew testDebugUnitTest
+```
+
+### Run Backend / MCP Server & Tests
+```bash
+cd backend
+python -m venv .venv
+# Activate .venv, install dependencies, configure .env from .env.example
+pytest tests/unit -q
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 ### Release Signing
