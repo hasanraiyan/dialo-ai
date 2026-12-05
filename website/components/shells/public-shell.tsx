@@ -15,10 +15,59 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { PUBLIC_FOOTER_ITEMS, PUBLIC_NAV_ITEMS } from "@/lib/navigation";
+import { LiveApi, type Profile } from "@/lib/live-api";
 import { cn } from "@/lib/utils";
 
 export interface PublicShellProps {
   children: React.ReactNode;
+}
+
+const sessionOrigin = process.env.NEXT_PUBLIC_DATA_MODE === "api"
+  ? process.env.NEXT_PUBLIC_API_BASE_URL
+  : undefined;
+
+function AccountLink() {
+  const [signedIn, setSignedIn] = React.useState<boolean | null>(sessionOrigin ? null : false);
+
+  React.useEffect(() => {
+    if (!sessionOrigin) return;
+    const origin = sessionOrigin;
+    let pending: AbortController | undefined;
+    const checkSession = () => {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      const api = new LiveApi(origin, () => {});
+      void api.request<Profile>("/me", { signal: controller.signal }).then(
+        () => { if (!controller.signal.aborted) setSignedIn(true); },
+        () => { if (!controller.signal.aborted) setSignedIn(false); },
+      );
+    };
+
+    const channel = typeof BroadcastChannel === "undefined"
+      ? undefined
+      : new BroadcastChannel("dialo-session:" + origin);
+    channel?.addEventListener("message", (event) => {
+      if (event.data === "session-changed") checkSession();
+    });
+    const checkRestoredPage = (event: PageTransitionEvent) => {
+      if (event.persisted) checkSession();
+    };
+    window.addEventListener("pageshow", checkRestoredPage);
+    checkSession();
+    return () => {
+      pending?.abort();
+      channel?.close();
+      window.removeEventListener("pageshow", checkRestoredPage);
+    };
+  }, []);
+
+  if (signedIn === null) return <span aria-hidden="true" className="h-11 w-20" />;
+  return (
+    <Link href="/dashboard" className={cn(buttonVariants(), "min-h-11 px-4")}>
+      {signedIn ? "Dashboard" : "Log in"}
+    </Link>
+  );
 }
 
 function BrandLink({ label = "Dialo" }: { label?: string }) {
@@ -107,9 +156,7 @@ export function PublicShell({ children }: PublicShellProps) {
                 </SheetContent>
               </Sheet>
             </div>
-            <Link href="/dashboard" className={cn(buttonVariants(), "min-h-11 px-4")}>
-              Log in
-            </Link>
+            <AccountLink />
           </div>
         </div>
       </header>

@@ -221,11 +221,19 @@ test("Android and web share identity and credits, and admin tracing requires con
   } finally {
     await adminContext.close();
   }
+  const home = await page.context().newPage();
+  await home.goto("/");
+  const header = home.getByRole("banner");
+  await expect(header.getByRole("link", { name: "Dashboard", exact: true })).toHaveAttribute("href", "/dashboard");
+  await expect(header.getByRole("link", { name: "Log in", exact: true })).toHaveCount(0);
+
   await page.goto("/dashboard/account");
   await page.getByRole("button", { name: "Sign out" }).click();
   await confirm(page);
   await expect(page.getByRole("heading", { name: "Sign in to Dialo Cloud" })).toBeVisible();
   await expect(secondTab.getByRole("heading", { name: "Sign in to Dialo Cloud" })).toBeVisible();
+  await expect(header.getByRole("link", { name: "Log in", exact: true })).toBeVisible();
+  await home.close();
   await secondTab.close();
   expect((await request.get(v1 + "/me", { headers: native.headers })).ok()).toBe(true);
 });
