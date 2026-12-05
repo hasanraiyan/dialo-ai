@@ -659,6 +659,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
         val threadId = AssistantChat.threadId
         val loaded = AssistantChat.loaded
         val msgs = AssistantChat.messages
+        val copyableReplyIds = AssistantChat.copyableReplyIds
         val busy = AssistantChat.busy
         val runStatus = AssistantChat.status
         val waiting = runStatus == ChatRunStatus.WAITING || runStatus == ChatRunStatus.APPLYING
@@ -728,7 +729,7 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                                 proposal = m.proposal,
                                 onExpandToApp = onExpandToApp,
                             )
-                            else -> CompactAssistantBubble(m, markdown)
+                            else -> CompactAssistantBubble(m, markdown, showCopy = m.id in copyableReplyIds)
                         }
                     }
                 }
@@ -1234,7 +1235,7 @@ private fun CompactUserBubble(m: ChatMsg) {
 }
 
 @Composable
-private fun CompactAssistantBubble(m: ChatMsg, markdown: io.noties.markwon.Markwon) {
+private fun CompactAssistantBubble(m: ChatMsg, markdown: io.noties.markwon.Markwon, showCopy: Boolean) {
     val c = LocalDialerColors.current
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -1254,7 +1255,7 @@ private fun CompactAssistantBubble(m: ChatMsg, markdown: io.noties.markwon.Markw
                 DialoMarkdown(m.text, markdown, streaming = m.streaming)
             }
         }
-        if (!m.streaming && !m.error && m.text.isNotEmpty()) {
+        if (showCopy) {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Filled.ContentCopy,

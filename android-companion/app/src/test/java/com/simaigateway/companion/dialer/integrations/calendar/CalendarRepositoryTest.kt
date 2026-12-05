@@ -654,7 +654,6 @@ class CalendarRepositoryTest {
             hasAttendeeData = false,
             calendarAccessLevel = cal?.accessLevel ?: CalendarContract.Calendars.CAL_ACCESS_OWNER,
             visible = cal?.visible ?: true,
-            syncEvents = cal?.syncEvents ?: true,
         )
     }
 

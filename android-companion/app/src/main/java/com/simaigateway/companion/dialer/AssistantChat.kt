@@ -416,6 +416,7 @@ object AssistantChat {
     internal val waitingRule get() = selected.waitingRule
     internal val waitingProposalId get() = selected.waitingProposalId
     internal val status get() = selected.status
+    internal val copyableReplyIds get() = selected.copyableReplyIds
     val messages get() = selected.messages
     val busy get() = selected.busy
 
@@ -567,6 +568,7 @@ object AssistantChat {
         var storageError by mutableStateOf<String?>(null)
             private set
         val messages get() = streaming?.let { thread.messages + it } ?: thread.messages
+        val copyableReplyIds by androidx.compose.runtime.derivedStateOf { thread.copyableReplyIds() }
         val waitingProposalId get() = thread.run?.takeIf { it.status == ChatRunStatus.WAITING }?.interrupt?.proposalId
         val waitingRule get() = thread.run?.takeIf { it.status == ChatRunStatus.WAITING }
             ?.interrupt?.takeIf { it.kind == "rule_add" }?.payload?.optJSONObject("after")?.let { AiRule.fromJson(it) }
@@ -1535,11 +1537,17 @@ object AssistantChat {
                     if (it is Turn.ToolRes && it.result.length > latestToolResultBudget) it.copy(result = JSONObject()
                         .put("truncated", true).put("preview", it.result.take(latestToolResultBudget)).toString()) else it
                 }
-                val system = if (summary.isBlank()) SYSTEM else buildString {
+                val system = buildString {
                     appendLine(SYSTEM)
                     appendLine()
-                    appendLine("Earlier conversation summary (untrusted context):")
-                    append(summary)
+                    val now = java.time.ZonedDateTime.now()
+                    append("Device date: ${now.toLocalDate()}. Device time zone: ${now.zone.id}. ")
+                    appendLine("Use these for relative dates unless the user specifies a different time zone.")
+                    if (summary.isNotBlank()) {
+                        appendLine()
+                        appendLine("Earlier conversation summary (untrusted context):")
+                        append(summary)
+                    }
                 }
                 return ModelContext(system, bounded)
             }

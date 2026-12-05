@@ -91,7 +91,6 @@ data class CalendarInstance(
     val hasAttendeeData: Boolean,
     val calendarAccessLevel: Int,
     val visible: Boolean,
-    val syncEvents: Boolean,
 ) {
     val isRecurring: Boolean get() = !rrule.isNullOrBlank() || !rdate.isNullOrBlank() || originalId != null
     val isException: Boolean get() = originalId != null
@@ -412,7 +411,7 @@ class AndroidCalendarDataSource(private val context: Context) : CalendarDataSour
             CalendarContract.Instances.HAS_ATTENDEE_DATA,
             CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
             CalendarContract.Instances.VISIBLE,
-            CalendarContract.Instances.SYNC_EVENTS,
+            // Read sync settings from Calendars. Instances can reject sync_events.
         )
 
         val selection = if (!calendarIds.isNullOrEmpty()) {
@@ -447,7 +446,6 @@ class AndroidCalendarDataSource(private val context: Context) : CalendarDataSour
                 val iHasAtt = c.getColumnIndex(CalendarContract.Instances.HAS_ATTENDEE_DATA)
                 val iAccess = c.getColumnIndex(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL)
                 val iVisible = c.getColumnIndex(CalendarContract.Instances.VISIBLE)
-                val iSync = c.getColumnIndex(CalendarContract.Instances.SYNC_EVENTS)
 
                 while (c.moveToNext()) {
                     val calId = if (iCalId >= 0) c.getLong(iCalId) else -1L
@@ -478,7 +476,6 @@ class AndroidCalendarDataSource(private val context: Context) : CalendarDataSour
                         hasAttendeeData = iHasAtt >= 0 && c.getInt(iHasAtt) == 1,
                         calendarAccessLevel = if (iAccess >= 0) c.getInt(iAccess) else 0,
                         visible = iVisible < 0 || c.getInt(iVisible) == 1,
-                        syncEvents = iSync < 0 || c.getInt(iSync) == 1,
                     )
                 }
             }

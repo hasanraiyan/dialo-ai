@@ -223,6 +223,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
     }
 
     val msgs = AssistantChat.messages
+    val copyableReplyIds = AssistantChat.copyableReplyIds
     val markdown = rememberDialoMarkdown()
     val aiOn by AiPower.enabled.collectAsState()
     val ready = aiOn && AssistantChat.notReady(ctx) == null
@@ -522,7 +523,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                                 voiceOpen = false
                                 editProposalId = m.proposal.id
                             }
-                            else AssistantMessage(m, markdown)
+                            else AssistantMessage(m, markdown, showCopy = m.id in copyableReplyIds)
                         }
                     }
                     if (!followLatest && listState.canScrollForward) {
@@ -1063,7 +1064,7 @@ private fun UserBubble(
 }
 
 @Composable
-private fun AssistantMessage(m: ChatMsg, markdown: Markwon) {
+private fun AssistantMessage(m: ChatMsg, markdown: Markwon, showCopy: Boolean) {
     val c = LocalDialerColors.current
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
@@ -1072,7 +1073,7 @@ private fun AssistantMessage(m: ChatMsg, markdown: Markwon) {
             if (m.error) Text(m.text, fontSize = 15.sp, color = c.red)
             else DialoMarkdown(m.text, markdown, streaming = m.streaming)
         }
-        if (!m.streaming && !m.error && m.text.isNotEmpty()) {
+        if (showCopy) {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Filled.ContentCopy,

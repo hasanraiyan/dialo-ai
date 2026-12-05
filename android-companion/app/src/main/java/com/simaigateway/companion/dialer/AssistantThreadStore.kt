@@ -42,6 +42,33 @@ internal data class ChatThread(
     val customTitle: String? = null,
     val titleRequested: Boolean = false,
 ) {
+    fun copyableReplyIds(): Set<String> {
+        val states = (previousRuns + listOfNotNull(run)).associate { it.id to it.status }
+        val seenRuns = mutableSetOf<String>()
+        var seenLegacyReply = false
+
+        return buildSet {
+            for (message in messages.asReversed()) {
+                if (message.isUser) {
+                    seenLegacyReply = false
+                    continue
+                }
+                val canCopy = message.role == "assistant" && !message.streaming &&
+                    !message.error && message.proposal == null && message.text.isNotBlank()
+                val runId = message.runId
+                if (runId == null) {
+                    if (canCopy && !seenLegacyReply) {
+                        seenLegacyReply = true
+                        add(message.id)
+                    }
+                } else if (seenRuns.add(runId) && canCopy) {
+                    val status = states[runId]
+                    if (status == null || status == ChatRunStatus.COMPLETED) add(message.id)
+                }
+            }
+        }
+    }
+
     companion object { const val MAX_TITLE_LENGTH = 75 }
 
     val title: String get() = customTitle ?: generatedTitle
