@@ -21,7 +21,12 @@ def test_pkce_s256_verification() -> None:
 
 
 def test_oauth_discovery_and_mcp_requires_bearer_token() -> None:
-    app = create_app(Settings(database_url="postgresql+asyncpg://user:pass@localhost:5432/dialo"))
+    app = create_app(
+        Settings(
+            environment="test",
+            database_url="postgresql+asyncpg://user:pass@localhost:5432/dialo",
+        )
+    )
     with TestClient(app) as client:
         as_meta = client.get("/.well-known/oauth-authorization-server")
         assert as_meta.status_code == 200

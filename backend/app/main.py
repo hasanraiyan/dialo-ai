@@ -1,6 +1,7 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import cast
 
 import httpx
@@ -27,6 +28,7 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
 from app.db.session import Database
+from app.gateway.scheduler import scheduler_loop
 from app.gateway.service import DeviceConnectionHub
 from app.mcp_server.server import create_mcp_server
 
@@ -62,6 +64,11 @@ def create_app(
             raise
         app.state.database = database
         app.state.auth = None
+        scheduler_task: asyncio.Task[None] | None = None
+        if config.environment != "test":
+            scheduler_task = asyncio.create_task(
+                scheduler_loop(database, app.state.gateway_hub)
+            )
         try:
             if config.auth is None:
                 yield
@@ -76,6 +83,10 @@ def create_app(
                 )
                 yield
         finally:
+            if scheduler_task is not None:
+                scheduler_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await scheduler_task
             await database.close()
 
     app = FastAPI(

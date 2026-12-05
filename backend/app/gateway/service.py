@@ -25,6 +25,7 @@ from app.gateway.schemas import (
     CallJobStatusOut,
     CallResultIn,
     DeviceHeartbeatRequest,
+    DeviceReconcileRequest,
     DeviceRegisterRequest,
     DeviceRegisterResponse,
     DeviceSimInput,
@@ -484,3 +485,33 @@ def to_call_job_status(job: CallJob) -> CallJobStatusOut:
         failure_message=job.failure_message,
         ended_by=job.ended_by,
     )
+
+
+async def reconcile_device_calls(
+    db: AsyncSession, device: Device, payload: DeviceReconcileRequest
+) -> list[UUID]:
+    now = _utcnow()
+    reconciled: list[UUID] = []
+    for item in payload.calls:
+        job = await db.scalar(
+            select(CallJob).where(CallJob.call_id == item.call_id, CallJob.device_id == device.id)
+        )
+        if job is None:
+            continue
+        if job.status in TERMINAL_CALL_STATUSES and job.status != "interrupted":
+            continue
+        job.status = item.status
+        job.phone_state = item.phone_state
+        job.agent_state = item.agent_state
+        if item.status in TERMINAL_CALL_STATUSES and job.ended_at is None:
+            job.ended_at = item.ended_at or now
+        if item.failure_code is not None:
+            job.failure_code = item.failure_code
+        if item.failure_message is not None:
+            job.failure_message = item.failure_message
+        if item.ended_by is not None:
+            job.ended_by = item.ended_by
+        reconciled.append(job.call_id)
+    if reconciled:
+        await db.commit()
+    return reconciled

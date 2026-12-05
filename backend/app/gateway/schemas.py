@@ -168,3 +168,26 @@ class CallJobStatusOut(BaseModel):
     failure_code: str | None = None
     failure_message: str | None = None
     ended_by: str | None = None
+
+
+class ReconcileCallItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    call_id: UUID
+    status: CallStatusLiteral
+    phone_state: str = Field(default="unknown", max_length=32)
+    agent_state: str = Field(default="stopped", max_length=32)
+    ended_at: datetime | None = None
+    failure_code: str | None = Field(default=None, max_length=64)
+    failure_message: str | None = Field(default=None, max_length=1000)
+    ended_by: str | None = Field(default=None, max_length=32)
+
+
+class DeviceReconcileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    calls: list[ReconcileCallItem] = Field(default_factory=list, max_length=100)
+
+
+class DeviceReconcileResponse(BaseModel):
+    reconciled_call_ids: list[UUID]

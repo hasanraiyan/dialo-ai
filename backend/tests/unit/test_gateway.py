@@ -114,7 +114,12 @@ def test_to_call_job_status_computes_duration_and_terminal() -> None:
 
 
 def test_gateway_routes_require_authentication() -> None:
-    app = create_app(Settings(database_url="postgresql+asyncpg://user:pass@localhost:5432/dialo"))
+    app = create_app(
+        Settings(
+            environment="test",
+            database_url="postgresql+asyncpg://user:pass@localhost:5432/dialo",
+        )
+    )
     with TestClient(app) as client:
         assert client.get("/api/v1/gateway/devices").status_code in (401, 503)
         assert (

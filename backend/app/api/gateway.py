@@ -14,6 +14,8 @@ from app.gateway.schemas import (
     CallResultIn,
     DeviceHeartbeatRequest,
     DeviceHeartbeatResponse,
+    DeviceReconcileRequest,
+    DeviceReconcileResponse,
     DeviceRegisterRequest,
     DeviceRegisterResponse,
     DeviceStatusOut,
@@ -26,6 +28,7 @@ from app.gateway.service import (
     get_device_status,
     list_pending_jobs_for_device,
     list_user_devices,
+    reconcile_device_calls,
     record_call_event,
     register_device,
     revoke_device,
@@ -155,6 +158,16 @@ async def post_call_result_endpoint(
     res = await store_call_result(db, device, call_id, payload)
     if res is None:
         raise HTTPException(404, detail="Call job not found")
+
+
+@router.post("/device/reconcile", response_model=DeviceReconcileResponse)
+async def reconcile_device_endpoint(
+    payload: DeviceReconcileRequest,
+    device: CurrentDevice,
+    db: Db,
+) -> DeviceReconcileResponse:
+    reconciled = await reconcile_device_calls(db, device, payload)
+    return DeviceReconcileResponse(reconciled_call_ids=reconciled)
 
 
 @router.websocket("/device/ws")
