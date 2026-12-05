@@ -7,13 +7,10 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth import models as auth_models  # noqa: F401
-from app.catalogue import models as catalogue_models  # noqa: F401
 from app.control import models as control_models  # noqa: F401
 from app.core.config import ConfigurationError, load_settings
-from app.credits import models as credit_models  # noqa: F401
 from app.db.base import Base
 from app.db.session import create_engine
-from app.observability import models as observability_models  # noqa: F401
 
 
 def migrate(connection: Connection) -> None:

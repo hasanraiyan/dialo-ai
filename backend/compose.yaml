@@ -41,7 +41,6 @@ services:
       DIALO_ENVIRONMENT: local
       DIALO_DATABASE_URL: postgresql+asyncpg://dialo_dev:${DIALO_DEV_DB_PASSWORD:-}@postgres:5432/dialo_dev
       DIALO_DATABASE_TLS: disable
-      DIALO_PROVIDER_ENCRYPTION_KEY: ${DIALO_PROVIDER_ENCRYPTION_KEY:?Set DIALO_PROVIDER_ENCRYPTION_KEY}
     ports:
       - "127.0.0.1:58080:8080"
     read_only: true

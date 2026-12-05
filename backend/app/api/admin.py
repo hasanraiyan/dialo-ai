@@ -1,9 +1,8 @@
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
-from typing import Annotated, cast
+from datetime import UTC, datetime
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,36 +11,21 @@ from app.auth.http import Auth, Current, Db, check_transport, no_store, require_
 from app.auth.models import DeviceSession, User
 from app.auth.service import Principal, lock_active_principal
 from app.auth.types import AccountStatus, Client, Role
-from app.catalogue.models import Provider
-from app.catalogue.schemas import PublicID
-from app.control.audit import audit
+from app.control.audit import audit, redact
 from app.control.models import AuditEvent, RuntimeConfig
-from app.control.policy import Policy, PolicyUnavailable, current_policy, policy_from_row
+from app.control.policy import PolicyUnavailable, Settings, policy_from_row
 from app.control.schemas import (
-    Adjustment,
     AdminPolicy,
     AuditView,
     ClientConfig,
     FlagsWrite,
-    LedgerView,
     Overview,
-    Reason,
     RoleChange,
-    RoleModelView,
     SettingsWrite,
-    StarterView,
     StatusChange,
-    UsageView,
     UserView,
 )
-from app.core.config import Settings
 from app.core.errors import ErrorEnvelope
-from app.core.models import MODEL_ROLES, ROLE_BY_ID, ModelRoleConfig
-from app.credits.models import CreditTransaction, Reservation, Wallet
-from app.credits.wallet import CreditError, adjust, configure_starter
-from app.observability.models import Conversation, TraceSpan
-from app.observability.schemas import TraceFilters, TraceSummary, TraceView
-from app.observability.service import get_trace, list_traces, redact
 
 
 def admin_transport(request: Request, actor: Current, auth: Auth) -> None:
@@ -92,52 +76,32 @@ async def config_row(db: AsyncSession) -> RuntimeConfig:
     return row
 
 
-def admin_policy(policy: Policy) -> AdminPolicy:
-    return AdminPolicy(
-        version=policy.version,
-        settings=policy.settings,
-        flags=policy.flags,
-        starter=StarterView(
-            amount_microcredits=policy.starter.amount_microcredits,
-            amount_microcredits_exact=str(policy.starter.amount_microcredits),
-            expiry_days=policy.starter.expiry_days,
-        ),
-    )
-
-
 @config_router.get("/config")
 async def client_config(principal: Current, db: Db) -> ClientConfig:
-    policy = await current_policy(db)
+    row = await config_row_read(db)
+    policy = policy_from_row(row)
     return ClientConfig(
         version=policy.version,
-        flags=policy.flags,
-        live_session_seconds=policy.settings.live_session_seconds,
+        flags=dict(row.flags),
         user_requests_per_minute=policy.settings.user_requests_per_minute,
-        history_retention_days=policy.settings.history_retention_days,
-        trace_retention_days=policy.settings.trace_retention_days,
     )
+
+
+async def config_row_read(db: AsyncSession) -> RuntimeConfig:
+    try:
+        row = await db.get(RuntimeConfig, 1, populate_existing=True)
+    except (SQLAlchemyError, TimeoutError, OSError):
+        raise PolicyUnavailable() from None
+    if row is None:
+        raise PolicyUnavailable()
+    return row
 
 
 @router.get("/overview")
 async def overview(actor: Operator, db: Db) -> Overview:
     users = await db.execute(select(User.status, func.count()).group_by(User.status))
-    requests = await db.execute(select(Reservation.state, func.count()).group_by(Reservation.state))
-    balances = (
-        await db.execute(select(func.sum(Wallet.available), func.sum(Wallet.reserved)))
-    ).one()
-    cost = await db.scalar(select(func.sum(Reservation.actual_cost)))
-    net = await db.scalar(
-        select(func.sum(CreditTransaction.amount)).where(
-            CreditTransaction.created_at >= datetime.now(UTC) - timedelta(days=1)
-        )
-    )
     return Overview(
         users_by_status={status: count for status, count in users},
-        requests_by_state={state: count for state, count in requests},
-        provider_cost_usd=cost or Decimal(0),
-        available_microcredits=balances[0] or 0,
-        reserved_microcredits=balances[1] or 0,
-        credit_net_24h_microcredits=net or 0,
         database_ready=True,
     )
 
@@ -240,126 +204,18 @@ async def change_role(
     return UserView.model_validate(target, from_attributes=True)
 
 
-def role_model_view(role: ModelRoleConfig, settings: Settings | None) -> RoleModelView:
-    base_url, api_key = settings.role_credentials(role.role) if settings else (None, None)
-    api_key_configured = api_key is not None and bool(api_key.get_secret_value().strip())
-    configured = bool(base_url and api_key_configured)
-    return RoleModelView(
-        id=role.id,
-        role=role.role,
-        provider_id=role.provider_id,
-        display_name=role.display_name,
-        model_name=role.model_name,
-        provider_type=role.provider_type,
-        capabilities=sorted(role.capabilities),
-        base_url=base_url,
-        configured=configured,
-        api_key_configured=api_key_configured,
-        env_base_url=role.env_base_url,
-        env_api_key=role.env_api_key,
-    )
-
-
-@router.get("/models")
-async def models(request: Request, actor: Operator) -> list[RoleModelView]:
-    settings = cast(Settings | None, getattr(request.app.state, "settings", None))
-    return [role_model_view(role, settings) for role in MODEL_ROLES]
-
-
-@router.get("/models/{model_id}")
-async def model(model_id: PublicID, request: Request, actor: Operator) -> RoleModelView:
-    role = ROLE_BY_ID.get(model_id)
-    if role is None:
-        raise HTTPException(404)
-    settings = cast(Settings | None, getattr(request.app.state, "settings", None))
-    return role_model_view(role, settings)
-
-
-@router.get("/users/{user_id}/credits")
-async def ledger(
-    user_id: UUID, actor: Operator, db: Db, limit: Size = 50, offset: Offset = 0
-) -> list[LedgerView]:
-    rows = await db.scalars(
-        select(CreditTransaction)
-        .where(CreditTransaction.user_id == user_id)
-        .order_by(CreditTransaction.id.desc())
-        .offset(offset)
-        .limit(limit)
-    )
-    return [LedgerView.model_validate(row, from_attributes=True) for row in rows]
-
-
-@router.post("/users/{user_id}/credits", status_code=204)
-async def adjust_credits(
-    user_id: UUID,
-    body: Adjustment,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> Response:
-    target = await account_target(db, actor, user_id)
-    try:
-        await adjust(
-            db,
-            actor,
-            target.id,
-            body.amount_microcredits,
-            redact(body.reason),
-            expires_at=body.expires_at,
-        )
-    except CreditError as error:
-        raise HTTPException(
-            409 if str(error) in {"insufficient_credits", "wallet_limit"} else 422,
-            detail=str(error),
-        ) from None
-    record(
-        db,
-        request,
-        actor,
-        "credit.adjust",
-        str(user_id),
-        body.reason,
-        {
-            "amount_microcredits": str(body.amount_microcredits),
-            "expires_at": body.expires_at.isoformat() if body.expires_at else None,
-        },
-    )
-    await db.commit()
-    return Response(status_code=204)
-
-
-@router.get("/usage")
-async def usage(
-    actor: Operator,
-    db: Db,
-    limit: Size = 50,
-    offset: Offset = 0,
-    provider_id: PublicID | None = None,
-    model_id: PublicID | None = None,
-    request_id: UUID | None = None,
-    user_id: UUID | None = None,
-    status: Annotated[str | None, Query(max_length=16)] = None,
-) -> list[UsageView]:
-    query = select(Reservation)
-    for column, value in (
-        (Reservation.provider_id, provider_id),
-        (Reservation.model_id, model_id),
-        (Reservation.id, request_id),
-        (Reservation.user_id, user_id),
-        (Reservation.state, status),
-    ):
-        if value is not None:
-            query = query.where(column == value)
-    rows = await db.scalars(query.order_by(Reservation.id.desc()).offset(offset).limit(limit))
-    return [UsageView.model_validate(row, from_attributes=True) for row in rows]
-
-
 @router.get(
     "/settings",
     responses={503: {"model": ErrorEnvelope, "description": "Runtime policy unavailable"}},
 )
 async def read_settings(actor: SuperAdmin, db: Db) -> AdminPolicy:
-    return admin_policy(await current_policy(db))
+    row = await config_row_read(db)
+    policy = policy_from_row(row)
+    return AdminPolicy(
+        version=policy.version,
+        settings=policy.settings.model_dump(mode="json"),
+        flags=dict(row.flags),
+    )
 
 
 @router.patch(
@@ -380,42 +236,10 @@ async def change_settings(
     if row.version != body.version:
         raise HTTPException(409, detail="config_version_conflict")
     before = policy_from_row(row)
-    if body.settings is not None:
-        providers = set(await db.scalars(select(Provider.id))) | set(ROLE_BY_ID)
-        if body.settings.provider_caps_usd.keys() - providers:
-            raise HTTPException(422, detail="unknown_provider_cap")
-        for table, old_days, new_days in (
-            (
-                Conversation,
-                before.settings.history_retention_days,
-                body.settings.history_retention_days,
-            ),
-            (TraceSpan, before.settings.trace_retention_days, body.settings.trace_retention_days),
-        ):
-            if new_days < old_days:
-                cutoff = table.created_at + timedelta(days=new_days)
-                await db.execute(
-                    update(table).where(table.expires_at > cutoff).values(expires_at=cutoff)
-                )
-        row.settings = body.settings.model_dump(mode="json")
-    if body.starter is not None and body.starter.model_dump() != before.starter.model_dump():
-        row.starter_microcredits = body.starter.amount_microcredits
-        row.starter_expiry_days = body.starter.expiry_days
-        await configure_starter(
-            db,
-            actor,
-            body.starter.amount_microcredits,
-            body.starter.expiry_days,
-            redact(body.reason),
-        )
+    validated = Settings.model_validate(body.settings)
+    row.settings = validated.model_dump(mode="json")
     row.version += 1
     after = policy_from_row(row)
-    old_settings = before.settings.model_dump(mode="json")
-    new_settings = after.settings.model_dump(mode="json")
-    changed = [field for field in old_settings if old_settings[field] != new_settings[field]]
-    if before.starter != after.starter:
-        changed.append("starter")
-    old_caps, new_caps = before.settings.provider_caps_usd, after.settings.provider_caps_usd
     record(
         db,
         request,
@@ -426,20 +250,16 @@ async def change_settings(
         {
             "version": row.version,
             "previous_version": before.version,
-            "before": old_settings,
-            "after": new_settings,
-            "starter_before": before.starter.model_dump(mode="json"),
-            "starter_after": after.starter.model_dump(mode="json"),
-            "changed_fields": changed,
-            "changed_provider_ids": sorted(
-                key
-                for key in old_caps.keys() | new_caps.keys()
-                if old_caps.get(key) != new_caps.get(key)
-            ),
+            "before": before.settings.model_dump(mode="json"),
+            "after": after.settings.model_dump(mode="json"),
         },
     )
     await db.commit()
-    return admin_policy(after)
+    return AdminPolicy(
+        version=after.version,
+        settings=after.settings.model_dump(mode="json"),
+        flags=dict(row.flags),
+    )
 
 
 @router.get("/flags")
@@ -455,13 +275,11 @@ async def change_flags(
     db: Db,
 ) -> ClientConfig:
     row = await config_row(db)
-    await lock_actor(db, actor)
-    if actor.user.role != Role.SUPER_ADMIN:
-        raise HTTPException(403)
+    await lock_actor(db, actor, super_admin=True)
     if row.version != body.version:
         raise HTTPException(409, detail="config_version_conflict")
-    previous = policy_from_row(row).flags
-    row.flags = body.flags.model_dump()
+    previous = dict(row.flags)
+    row.flags = dict(body.flags)
     row.version += 1
     record(
         db,
@@ -472,56 +290,12 @@ async def change_flags(
         body.reason,
         {
             "version": row.version,
-            "before": previous.model_dump(),
+            "before": previous,
             "after": row.flags,
         },
     )
     await db.commit()
     return await client_config(actor, db)
-
-
-@router.post("/users/{user_id}/traces/search")
-async def search_traces(
-    user_id: UUID,
-    body: Reason,
-    request: Request,
-    actor: Operator,
-    db: Db,
-    filters: Annotated[TraceFilters, Query()],
-) -> list[TraceSummary]:
-    await lock_actor(db, actor)
-    if await db.get(User, user_id) is None:
-        raise HTTPException(404)
-    rows = await list_traces(db, user_id, datetime.now(UTC), filters)
-    record(db, request, actor, "trace.search", str(user_id), body.reason, {"returned": len(rows)})
-    await db.commit()
-    return [TraceSummary.model_validate(row) for row in rows]
-
-
-@router.post("/users/{user_id}/traces/{trace_id}/metadata-access")
-async def inspect_trace(
-    user_id: UUID,
-    trace_id: UUID,
-    body: Reason,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> TraceView:
-    await lock_actor(db, actor)
-    result = await get_trace(db, user_id, trace_id, datetime.now(UTC))
-    if result is None:
-        raise HTTPException(404)
-    record(
-        db,
-        request,
-        actor,
-        "trace.metadata_access",
-        str(user_id),
-        body.reason,
-        {"trace_id": str(trace_id)},
-    )
-    await db.commit()
-    return result
 
 
 @router.get("/audit")

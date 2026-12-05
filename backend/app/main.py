@@ -1,7 +1,6 @@
-import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
@@ -12,33 +11,18 @@ from starlette.middleware.cors import CORSMiddleware
 from app.api.admin import config_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
-from app.api.catalogue import router as catalogue_router
-from app.api.chat import router as chat_router
-from app.api.credits import router as credits_router
 from app.api.health import router
-from app.api.images import router as images_router
-from app.api.live import router as live_router
-from app.api.observability import router as observability_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
 from app.auth.service import AuthService, IdentityVerifier
 from app.auth.tokens import Tokens
 from app.auth.types import IdentityUnavailable, InvalidCredential
-from app.catalogue.endpoints import ProviderTransport
-from app.catalogue.secrets import MemorySecrets, PostgresSecrets, SecretStore
-from app.catalogue.service import Catalogue
 from app.control.policy import PolicyUnavailable
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
-from app.credits.recovery import recovery
-from app.credits.service import Credits
-from app.credits.wallet import CreditAccountHooks
 from app.db.session import Database
-from app.images.adapter import ImageAdapter
-from app.live.upstream import Connector, gemini_connection
-from app.observability.retention import retention_worker
 
 _logger = logging.getLogger(__name__)
 
@@ -48,84 +32,34 @@ def create_app(
     *,
     identity_verifier: IdentityVerifier | None = None,
     account_hooks: AccountHooks | None = None,
-    live_connector: Connector = gemini_connection,
-    image_adapter: ImageAdapter | None = None,
-    provider_transport: httpx.AsyncBaseTransport | None = None,
-    secret_store: SecretStore | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else load_settings()
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
 
-    if config.environment != "test" and secret_store is not None:
-        raise ConfigurationError("Custom provider credential stores are test-only.")
-
-    if config.environment == "production" and (
-        provider_transport is not None
-        or secret_store is not None
-        or image_adapter is not None
-        or live_connector is not gemini_connection
-    ):
-        raise ConfigurationError("Production requires managed provider transports.")
-
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        retention_task: asyncio.Task[None] | None = None
         try:
             database = Database(config)
-            trace_database = Database(
-                config.model_copy(
-                    update={"db_pool_size": 1, "db_pool_overflow": 0, "db_pool_timeout": 0.2}
-                )
-            )
         except ConfigurationError:
             _logger.error("database_tls_configuration_error")
             raise
         app.state.database = database
-        app.state.trace_sessions = trace_database.sessions
-        app.state.trace_sample_rate = config.trace_sample_rate
-        if config.environment != "test":
-            retention_task = asyncio.create_task(
-                retention_worker(trace_database.sessions, config.retention_cleanup_interval_seconds)
-            )
         app.state.auth = None
         try:
-            async with (
-                httpx.AsyncClient(
-                    timeout=httpx.Timeout(30, connect=5),
-                    trust_env=False,
-                    follow_redirects=False,
-                    transport=provider_transport or ProviderTransport(),
-                ) as provider_http,
-            ):
-                secrets = secret_store or (
-                    MemorySecrets()
-                    if config.environment == "test" or config.provider_encryption_key is None
-                    else PostgresSecrets(*config.provider_encryption_keyring())
+            if config.auth is None:
+                yield
+                return
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
+            ) as http:
+                app.state.auth = AuthService(
+                    Tokens(config.auth),
+                    identity_verifier or GoogleVerifier(config.auth, http),
+                    account_hooks or AccountHooks(),
                 )
-                app.state.image_adapter = image_adapter
-                app.state.catalogue = Catalogue(provider_http, secrets, settings=config)
-                app.state.credits = Credits(database.sessions, app.state.catalogue, config.credits)
-                interval = 0 if config.environment == "test" else config.credits.recovery_interval
-                async with recovery(app.state.credits, interval):
-                    if config.auth is None:
-                        yield
-                        return
-                    async with httpx.AsyncClient(
-                        timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
-                    ) as http:
-                        app.state.auth = AuthService(
-                            Tokens(config.auth),
-                            identity_verifier or GoogleVerifier(config.auth, http),
-                            CreditAccountHooks(account_hooks),
-                        )
-                        yield
+                yield
         finally:
-            if retention_task is not None:
-                retention_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await retention_task
-            await trace_database.close()
             await database.close()
 
     app = FastAPI(
@@ -138,10 +72,6 @@ def create_app(
         redirect_slashes=False,
     )
     app.state.settings = config
-    app.state.live_connector = live_connector
-    app.state.live_idle_timeout = config.live_idle_timeout_seconds
-    app.state.image_timeout = config.image_timeout_seconds
-    app.state.chat_timeout = config.chat_timeout_seconds
     app.state.readiness_timeout = config.readiness_timeout
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
@@ -156,14 +86,9 @@ def create_app(
                 "Content-Type",
                 "X-Dialo-CSRF",
                 "X-Request-ID",
-                "X-Dialo-Trace-ID",
-                "X-Dialo-Parent-Span-ID",
             ],
             expose_headers=[
                 "X-Request-ID",
-                "X-Dialo-Inference-ID",
-                "X-Dialo-Trace-ID",
-                "X-Dialo-Backend-Span-ID",
             ],
         )
     app.add_exception_handler(HTTPException, handle_http_error)
@@ -175,10 +100,4 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(config_router)
-    app.include_router(catalogue_router)
-    app.include_router(chat_router)
-    app.include_router(images_router)
-    app.include_router(live_router)
-    app.include_router(credits_router)
-    app.include_router(observability_router)
     return app

@@ -4,7 +4,6 @@ import uvicorn
 
 from app.core.config import ConfigurationError, load_settings
 from app.core.logging import configure_logging
-from app.live.protocol import MAX_CLIENT_FRAME
 from app.main import create_app
 
 
@@ -21,10 +20,6 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         http="h11",
-        ws="websockets",
-        ws_max_size=MAX_CLIENT_FRAME,
-        ws_max_queue=1,
-        ws_per_message_deflate=False,
         log_config=None,
         access_log=False,
         proxy_headers=False,

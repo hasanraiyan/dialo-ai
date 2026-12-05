@@ -7,6 +7,10 @@ from app.control.models import AuditEvent
 from app.core.identifiers import new_uuid7
 
 
+def redact(reason: str) -> str:
+    return reason.strip()
+
+
 def audit(
     db: AsyncSession,
     actor_id: UUID,

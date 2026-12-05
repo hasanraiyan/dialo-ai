@@ -16,14 +16,6 @@ from app.auth.models import DeviceSession, RefreshCredential, User
 from app.auth.tokens import Tokens, digest
 from app.auth.types import Client, Role
 from app.main import create_app
-from app.observability.models import (
-    Conversation,
-    TraceContent,
-    TraceContentAudit,
-    TraceSpan,
-)
-from app.observability.schemas import TraceBatch
-from app.observability.service import ingest_spans, purge_expired, record_backend_span
 from tests.auth_fixtures import WEB_HEADERS, WEB_ORIGIN
 from tests.postgres_fixtures import alembic, seed_billing_policy
 
@@ -309,34 +301,6 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
     current = await sign_in(first, google, subject)
     other = await sign_in(second, google, subject)
     headers = bearer(current)
-    assert (
-        await first.patch("/api/v1/preferences", json={"history_enabled": True}, headers=headers)
-    ).status_code == 200
-    saved = await first.post(
-        "/api/v1/conversations",
-        json={
-            "title": "Account erasure test",
-            "messages": [{"role": "user", "content": "delete this history"}],
-        },
-        headers=headers,
-    )
-    trace_id = uuid4()
-    span_id = uuid4()
-    ingested = await first.post(
-        "/api/v1/traces/ingest",
-        json={
-            "spans": [
-                {
-                    "trace_id": str(trace_id),
-                    "span_id": str(span_id),
-                    "name": "agent.run",
-                    "status": "ok",
-                }
-            ]
-        },
-        headers=headers,
-    )
-    assert saved.status_code == 201 and ingested.json()["accepted"] == 1
     challenge = await first.post("/api/v1/auth/deletion-challenge", headers=headers)
     nonce = challenge.json()["nonce"]
     wrong_id = google.issue(nonce, uuid4().hex)
@@ -352,10 +316,6 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
     hooks.fail_erase = True
     failed = await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     assert failed.status_code == 500 and "erasure-test-only-canary" not in failed.text
-    assert (
-        await first.get(f"/api/v1/conversations/{saved.json()['id']}", headers=headers)
-    ).status_code == 200
-    assert (await first.get(f"/api/v1/traces/{trace_id}", headers=headers)).status_code == 200
     who = await second.get("/api/v1/me", headers=bearer(other))
     user_id = UUID(who.json()["id"])
     assert who.json()["email"] == "profile@example.test"
@@ -364,24 +324,6 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     ).status_code == 204
     assert hooks.erased == [user_id]
-    # A gateway task can finish after account erasure even though its request was authenticated.
-    delayed_span = uuid4()
-    now = datetime.now(UTC)
-    await record_backend_span(
-        database.sessions,
-        user_id,
-        trace_id,
-        delayed_span,
-        span_id,
-        "chat.inference",
-        now,
-        now,
-        "ok",
-        None,
-        None,
-        None,
-        None,
-    )
     assert (
         await first.request("DELETE", "/api/v1/me", json=proof, headers=headers)
     ).status_code == 401
@@ -393,14 +335,6 @@ async def test_delete_requires_fresh_matching_proof_and_erasure_is_atomic(servic
         erased = await db.get(User, user_id)
         assert erased.status == "deleted" and erased.deleted_at
         assert erased.email is erased.picture_url is erased.display_name is None
-        assert await db.get(Conversation, UUID(saved.json()["id"])) is None
-        assert await db.get(TraceSpan, (user_id, delayed_span)) is None
-        assert (
-            await db.scalar(
-                select(TraceSpan.id).where(TraceSpan.user_id == user_id, TraceSpan.id == span_id)
-            )
-            is None
-        )
         records = list(
             await db.scalars(select(DeviceSession).where(DeviceSession.user_id == user_id))
         )

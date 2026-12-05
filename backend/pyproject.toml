@@ -9,15 +9,12 @@ dependencies = [
     "cryptography>=44,<52",
     "fastapi>=0.121,<1",
     "httpx>=0.28,<1",
-    "pillow>=13.0.0,<14",
-    "python-multipart>=0.0.34,<1",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.10,<3",
     "PyJWT[crypto]>=2.12,<3",
     "sqlalchemy[asyncio]>=2.0.41,<2.1",
     "uuid6==2025.0.1",
     "uvicorn>=0.35,<1",
-    "websockets>=16,<17",
 ]
 
 [project.optional-dependencies]

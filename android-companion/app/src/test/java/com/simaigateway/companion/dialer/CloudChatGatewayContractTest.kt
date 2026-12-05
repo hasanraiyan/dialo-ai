@@ -4,7 +4,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
-import java.io.IOException
 import org.junit.Test
 
 class CloudChatGatewayContractTest {
@@ -54,33 +53,5 @@ class CloudChatGatewayContractTest {
         decoder.accept(JSONObject("""{"choices":[{"delta":{"content":"Partial reply"}}]}"""))
         val error = assertThrows(ChatStreamException::class.java) { decoder.result() }
         assertEquals("Partial reply", error.partialText)
-    }
-
-    @Test
-    fun `Dialo session and quota failures carry readable errors`() {
-        assertEquals(
-            "Sign in to Dialo and try again.",
-            ChatClient.errorText(401, """{"error":{"code":"unauthorized","message":"Sign in to Dialo and try again."}}"""),
-        )
-        assertEquals(
-            "You do not have enough Dialo Credits for this request.",
-            ChatClient.errorText(429, """{"error":{"code":"insufficient_credits","message":"You do not have enough Dialo Credits for this request."}}"""),
-        )
-    }
-
-    @Test
-    fun `managed dispatch checks typed flags and rejects malformed config`() {
-        val body = """{"version":3,"flags":{"chat":false,"live":true,"images":true,"history":true,"tracing":true}}"""
-        val config = DialoCloudConfig.decode(body)
-        assertEquals(3L, config.version)
-        config.requireEnabled(CloudFeature.LIVE)
-        assertThrows(IOException::class.java) { config.requireEnabled(CloudFeature.CHAT) }
-        assertThrows(IOException::class.java) {
-            DialoCloudConfig.decode(body.replace("false", "\"false\""))
-        }
-        assertEquals(
-            "This Dialo Cloud feature is disabled.",
-            ChatClient.errorText(403, """{"error":{"code":"feature_disabled","message":"This Dialo Cloud feature is disabled."}}"""),
-        )
     }
 }

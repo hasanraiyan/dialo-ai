@@ -56,12 +56,9 @@ async def test_lifespan_starts_without_connection_and_disposes_pools(
     monkeypatch.setattr(AsyncEngine, "dispose", dispose_engine)
     async with app.router.lifespan_context(app):
         engine = app.state.database.engine
-        trace_engine = app.state.trace_sessions.kw["bind"]
-        assert trace_engine is not engine
         connect.assert_not_called()
-    assert dispose.await_count == 2
+    assert dispose.await_count == 1
     dispose.assert_any_await(engine)
-    dispose.assert_any_await(trace_engine)
 
 
 @pytest.mark.asyncio
