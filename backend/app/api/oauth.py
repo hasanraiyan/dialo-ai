@@ -1,8 +1,9 @@
 from html import escape
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from app.auth.http import Current, Db
 from app.mcp_oauth.schemas import (
@@ -67,8 +68,9 @@ async def oauth_register_endpoint(
     return await register_dcr_client(db, payload)
 
 
-@router.get("/oauth/authorize", response_class=HTMLResponse)
+@router.get("/oauth/authorize", response_model=None)
 async def oauth_authorize_page(
+    request: Request,
     db: Db,
     client_id: str = Query(..., min_length=1, max_length=256),
     redirect_uri: str = Query(..., min_length=1, max_length=2048),
@@ -77,10 +79,30 @@ async def oauth_authorize_page(
     code_challenge_method: str = Query("S256"),
     scope: str = Query("devices:read calls:read calls:write"),
     state: str | None = Query(None),
-) -> HTMLResponse:
+    resource: str | None = Query(None),
+) -> Response:
     if response_type != "code" or code_challenge_method != "S256":
         raise HTTPException(400, detail="unsupported_response_type")
     client = await ensure_cimd_or_registered_client(db, client_id, redirect_uri)
+
+    auth_settings = getattr(request.app.state.settings, "auth", None)
+    browser_origins = getattr(auth_settings, "browser_origins", ()) if auth_settings else ()
+    if browser_origins:
+        params: dict[str, str] = {
+            "client_id": client_id,
+            "client_name": client.client_name,
+            "redirect_uri": redirect_uri,
+            "code_challenge": code_challenge,
+            "code_challenge_method": code_challenge_method,
+            "scope": scope,
+        }
+        if state:
+            params["state"] = state
+        if resource:
+            params["resource"] = resource
+        target = f"{browser_origins[0].rstrip('/')}/oauth/authorize?{urlencode(params)}"
+        return RedirectResponse(url=target, status_code=302)
+
     safe_name = escape(client.client_name)
     safe_scopes = escape(scope)
     safe_state = escape(state or "")
@@ -102,6 +124,7 @@ async def oauth_authorize_page(
 
 
 @router.post("/oauth/authorize/consent", response_model=ConsentResponse)
+@router.post("/api/v1/oauth/authorize/consent", response_model=ConsentResponse)
 async def oauth_authorize_consent(
     payload: ConsentRequest,
     principal: Current,

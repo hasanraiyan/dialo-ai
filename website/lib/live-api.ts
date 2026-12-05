@@ -173,4 +173,21 @@ export class LiveApi {
     await this.request("/me", { method: "DELETE", body: { id_token: idToken } }, true);
     this.clear();
   }
+
+  oauthConsent(payload: {
+    client_id: string;
+    redirect_uri: string;
+    code_challenge: string;
+    code_challenge_method: "S256";
+    scopes: string[];
+    state?: string;
+    resource?: string;
+    require_call_approval: boolean;
+    approved: boolean;
+  }) {
+    return this.request<{ redirect_to: string; code?: string | null; state?: string | null }>(
+      "/oauth/authorize/consent",
+      { method: "POST", body: payload }
+    );
+  }
 }
