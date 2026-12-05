@@ -2,6 +2,8 @@
 
 An AI-native Android dialer and multimodal personal assistant built with Kotlin and Jetpack Compose.
 
+[Dialo website](https://dialo.hasanraiyan.me)
+
 Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android's system assistant role (`ROLE_ASSISTANT`), combining traditional telephony with live AI call screening/takeover, real-time voice conversations with an animated Sakura avatar, an encrypted virtual file system for personal memory, and a policy-gated device tool gateway.
 
 > **New to Dialo?** Follow the step-by-step **[Setup Guide (SETUP.md)](SETUP.md)** with screenshots for APK installation, permissions, PC-free AI Audio Helper pairing, Superlinked SIE + Gemini/OpenAI setup, and MCP remote calling.
