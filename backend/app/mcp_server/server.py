@@ -4,6 +4,7 @@ from uuid import UUID
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from app.db.session import Database
@@ -45,6 +46,7 @@ def create_mcp_server(
         stateless_http=True,
         streamable_http_path="/",
         token_verifier=DialoTokenVerifier(get_database),
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(issuer_url),
             resource_server_url=AnyHttpUrl(f"{issuer_url.rstrip('/')}/mcp"),

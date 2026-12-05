@@ -55,6 +55,15 @@ def create_app(
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
 
+    hub = DeviceConnectionHub()
+    issuer_url = config.auth.jwt_issuer if config.auth is not None else "https://api.dialo.local"
+    mcp_server = create_mcp_server(
+        get_database=lambda: cast(Database, app.state.database),
+        hub=hub,
+        issuer_url=issuer_url,
+    )
+    mcp_app = mcp_server.streamable_http_app()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
@@ -69,12 +78,24 @@ def create_app(
             scheduler_task = asyncio.create_task(
                 scheduler_loop(database, app.state.gateway_hub)
             )
+
+        mcp_ready = asyncio.Event()
+
+        async def _run_mcp_session_manager() -> None:
+            async with mcp_server.session_manager.run():
+                mcp_ready.set()
+                await asyncio.Event().wait()
+
+        mcp_task = asyncio.create_task(_run_mcp_session_manager())
+        await mcp_ready.wait()
         try:
             if config.auth is None:
                 yield
                 return
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(3, connect=2), trust_env=False, follow_redirects=False
+                timeout=httpx.Timeout(3, connect=2),
+                trust_env=False,
+                follow_redirects=False,
             ) as http:
                 app.state.auth = AuthService(
                     Tokens(config.auth),
@@ -83,6 +104,9 @@ def create_app(
                 )
                 yield
         finally:
+            mcp_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await mcp_task
             if scheduler_task is not None:
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -100,14 +124,7 @@ def create_app(
     )
     app.state.settings = config
     app.state.readiness_timeout = config.readiness_timeout
-    hub = DeviceConnectionHub()
     app.state.gateway_hub = hub
-    issuer_url = config.auth.jwt_issuer if config.auth is not None else "https://api.dialo.local"
-    mcp_server = create_mcp_server(
-        get_database=lambda: cast(Database, app.state.database),
-        hub=hub,
-        issuer_url=issuer_url,
-    )
     app.add_middleware(_McpPathMiddleware)
     app.add_middleware(AuthBodyLimit)
     app.add_middleware(RequestMiddleware)
@@ -138,5 +155,5 @@ def create_app(
     app.include_router(config_router)
     app.include_router(gateway_router)
     app.include_router(oauth_router)
-    app.mount("/mcp", mcp_server.streamable_http_app())
+    app.mount("/mcp", mcp_app)
     return app
