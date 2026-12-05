@@ -348,7 +348,7 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                 }
                 if (AssistantChat.threads.isNotEmpty()) {
                     IconButton(onClick = navigation::openHistory) {
-                        Icon(Icons.Filled.History, "Chat history", tint = c.text)
+                        Icon(painterResource(R.drawable.ic_history), "Chat history", tint = c.text)
                     }
                 }
                 IconButton(onClick = {
