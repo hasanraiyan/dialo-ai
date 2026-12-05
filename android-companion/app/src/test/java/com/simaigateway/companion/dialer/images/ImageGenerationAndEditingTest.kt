@@ -194,7 +194,9 @@ class ImageGenerationAndEditingTest {
         assertFalse(openAiModels.getValue("dall-e-3").imageEdit)
         assertTrue(openAiModels.getValue("dall-e-2").imageGen)
         assertTrue(openAiModels.getValue("dall-e-2").imageEdit)
-        assertFalse(openAiModels.containsKey("whisper-1"))
+        assertTrue(openAiModels.getValue("whisper-1").stt)
+        assertFalse(openAiModels.getValue("whisper-1").chat)
+        assertFalse(openAiModels.getValue("whisper-1").imageGen)
     }
 
     @Test

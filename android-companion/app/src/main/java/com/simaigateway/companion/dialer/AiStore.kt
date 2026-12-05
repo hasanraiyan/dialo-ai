@@ -33,17 +33,19 @@ enum class ModelRole(val label: String) {
     CHAT("Chat assistant"),
     IMAGE_GENERATION("Image generation"),
     IMAGE_EDITING("Image editing"),
+    SPEECH_TO_TEXT("Speech-to-text"),
 }
 
 data class AiProvider(val id: String, val name: String, val kind: ProviderKind, val baseUrl: String)
 
-/** A model a provider offers. [voice] = realtime/live audio, [chat] = text chat, [imageGen]/[imageEdit] = image output. */
+/** A model a provider offers. [voice] = realtime/live audio, [chat] = text chat, [imageGen]/[imageEdit] = image output, [stt] = speech-to-text. */
 data class AiModel(
     val id: String,
     val voice: Boolean,
     val chat: Boolean,
     val imageGen: Boolean = false,
     val imageEdit: Boolean = false,
+    val stt: Boolean = false,
 )
 
 data class AiSelection(val providerId: String, val model: String)
@@ -115,6 +117,7 @@ object AiStore {
     var chat by mutableStateOf<AiSelection?>(null); private set
     var imageGeneration by mutableStateOf<AiSelection?>(null); private set
     var imageEditing by mutableStateOf<AiSelection?>(null); private set
+    var speechToText by mutableStateOf<AiSelection?>(null); private set
     private val modelCache = mutableStateMapOf<String, List<AiModel>>()
 
     @Volatile private var loaded = false
@@ -138,6 +141,7 @@ object AiStore {
             chat = parseSel(p.getString("chat", null))
             imageGeneration = parseSel(p.getString("image_generation", null))
             imageEditing = parseSel(p.getString("image_editing", null))
+            speechToText = parseSel(p.getString("speech_to_text", null))
             providers.forEach { prov ->
                 p.getString("models_${prov.id}", null)?.let { modelCache[prov.id] = parseModels(it) }
             }
@@ -168,6 +172,7 @@ object AiStore {
         if (chat?.providerId == id) select(ctx, ModelRole.CHAT, null)
         if (imageGeneration?.providerId == id) select(ctx, ModelRole.IMAGE_GENERATION, null)
         if (imageEditing?.providerId == id) select(ctx, ModelRole.IMAGE_EDITING, null)
+        if (speechToText?.providerId == id) select(ctx, ModelRole.SPEECH_TO_TEXT, null)
         persistProviders(ctx)
     }
 
@@ -182,6 +187,7 @@ object AiStore {
                     .put("c", it.chat)
                     .put("ig", it.imageGen)
                     .put("ie", it.imageEdit)
+                    .put("stt", it.stt)
             )
         }
         prefs(ctx).edit().putString("models_$id", arr.toString()).apply()
@@ -195,6 +201,7 @@ object AiStore {
             ModelRole.CHAT -> chat = sel
             ModelRole.IMAGE_GENERATION -> imageGeneration = sel
             ModelRole.IMAGE_EDITING -> imageEditing = sel
+            ModelRole.SPEECH_TO_TEXT -> speechToText = sel
         }
         prefs(ctx).edit().apply { if (v == null) remove(role.name.lowercase()) else putString(role.name.lowercase(), v) }.apply()
     }
@@ -204,6 +211,7 @@ object AiStore {
         ModelRole.CHAT -> chat
         ModelRole.IMAGE_GENERATION -> imageGeneration
         ModelRole.IMAGE_EDITING -> imageEditing
+        ModelRole.SPEECH_TO_TEXT -> speechToText
     }
 
     private fun persistProviders(ctx: Context) {
@@ -229,6 +237,7 @@ object AiStore {
                     chat = o.optBoolean("c"),
                     imageGen = o.optBoolean("ig"),
                     imageEdit = o.optBoolean("ie"),
+                    stt = o.optBoolean("stt"),
                 )
             }
         }

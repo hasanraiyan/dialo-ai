@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +22,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -212,9 +214,17 @@ private object VoiceDictationApi {
     fun transcribe(context: Context, pcm: ByteArray): Result<String> {
         AiStore.init(context)
         val endpoint = resolveEndpoint(context)
-            ?: return Result.failure(Exception("Add a Superlinked SIE or OpenAI key in AI settings for voice dictation."))
+            ?: return Result.failure(Exception("Select a Speech-to-text model in AI settings, or add a Superlinked SIE or OpenAI key."))
 
         val wav = wrapWav(pcm, sampleRate = 16_000)
+        return if (endpoint.kind == ProviderKind.GEMINI) {
+            transcribeGemini(endpoint, wav)
+        } else {
+            transcribeOpenAiCompat(endpoint, wav)
+        }
+    }
+
+    private fun transcribeOpenAiCompat(endpoint: SttEndpoint, wav: ByteArray): Result<String> {
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("model", endpoint.model)
@@ -249,9 +259,73 @@ private object VoiceDictationApi {
         }
     }
 
-    private data class SttEndpoint(val baseUrl: String, val apiKey: String, val model: String)
+    private fun transcribeGemini(endpoint: SttEndpoint, wav: ByteArray): Result<String> {
+        val audioB64 = Base64.encodeToString(wav, Base64.NO_WRAP)
+        val payload = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject().put(
+                    "parts",
+                    JSONArray()
+                        .put(JSONObject().put("text", "Transcribe this audio verbatim. Return only the spoken words without extra commentary."))
+                        .put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject()
+                                    .put("mime_type", "audio/wav")
+                                    .put("data", audioB64),
+                            ),
+                        ),
+                ),
+            ),
+        )
+        val req = Request.Builder()
+            .url("${endpoint.baseUrl.trimEnd('/')}/v1beta/models/${endpoint.model}:generateContent")
+            .header("x-goog-api-key", endpoint.apiKey)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+                    }.getOrDefault("").ifBlank { "Speech recognition failed (HTTP ${resp.code})." }
+                    Result.failure(Exception(msg))
+                } else {
+                    val parts = JSONObject(raw)
+                        .optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    val text = buildString {
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                if (t.isNotBlank()) append(t)
+                            }
+                        }
+                    }.trim()
+                    Result.success(text)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Could not reach speech recognition service."))
+        }
+    }
+
+    private data class SttEndpoint(val kind: ProviderKind, val baseUrl: String, val apiKey: String, val model: String)
 
     private fun resolveEndpoint(context: Context): SttEndpoint? {
+        AiStore.selection(ModelRole.SPEECH_TO_TEXT)?.let { sel ->
+            val p = AiStore.provider(sel.providerId)
+            val key = p?.let { AiStore.apiKey(context, it.id)?.trim().orEmpty() }.orEmpty()
+            if (p != null && key.isNotBlank() && sel.model.isNotBlank()) {
+                return SttEndpoint(p.kind, p.baseUrl, key, sel.model)
+            }
+        }
+
         val chatProvider = AiStore.selection(ModelRole.CHAT)?.let { sel ->
             AiStore.providers.firstOrNull { it.id == sel.providerId }
         }
@@ -265,8 +339,8 @@ private object VoiceDictationApi {
             val key = AiStore.apiKey(context, p.id)?.trim().orEmpty()
             if (key.isBlank()) continue
             return when (p.kind) {
-                ProviderKind.SIE -> SttEndpoint(p.baseUrl, key, SIE_STT_MODEL)
-                ProviderKind.OPENAI -> SttEndpoint(p.baseUrl, key, OPENAI_STT_MODEL)
+                ProviderKind.SIE -> SttEndpoint(p.kind, p.baseUrl, key, SIE_STT_MODEL)
+                ProviderKind.OPENAI -> SttEndpoint(p.kind, p.baseUrl, key, OPENAI_STT_MODEL)
                 else -> continue
             }
         }

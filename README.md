@@ -19,7 +19,7 @@ Android connects directly to SIE's OpenAI-compatible API with the user's own key
 1. Sign in to the [Superlinked Console](https://console.superlinked.com/), open **API keys**, and create a US-region key with **Inference** scope. Copy the key when it is shown. [Serverless quickstart](https://superlinked.com/serverless/quickstart) · [Region and account guidance](https://superlinked.com/docs/cloud/faq)
 2. In Dialo, go to **Settings → AI → Add provider → Superlinked SIE**. **Get API key** opens the same official console. The preset uses `https://api.superlinked.com/v1`.
 3. Paste your key into **API key**, then tap **Save and load models**. This checks access by listing models.
-4. Return to **Settings → AI → Chat**, pick **Superlinked SIE**, and choose **DeepSeek Flash** or one of the other tested chat models. Open Dialo chat and send a message. Usage is tracked in your Superlinked account.
+4. Return to **Settings → AI → Chat assistant**, pick **Superlinked SIE**, and choose **DeepSeek Flash** or one of the other tested chat models. Optionally, open **Settings → AI → Speech-to-text** to select `nvidia/parakeet-tdt-0.6b-v3` (or another SIE transcription model) for voice dictation. Open Dialo chat and send a message. Usage is tracked in your Superlinked account.
 
 ### Models tested with streaming tool calls
 
@@ -30,7 +30,7 @@ Android connects directly to SIE's OpenAI-compatible API with the user's own key
 | Qwen 4B | `Qwen/Qwen3.5-4B` |
 | GLM Flash | `zai-org/GLM-5.3-Flash:relay` |
 
-Each model returned a streamed function call in a direct API probe using a synthetic tool. Account access and rollout can affect which models appear in the picker. The SIE preset focuses on text chat. Live voice and image generation/editing are configured separately. An additional API probe also verified streamed tool calling with `zai-org/GLM-5.4`. It is not part of the preset's current model list.
+Each model returned a streamed function call in a direct API probe using a synthetic tool. Account access and rollout can affect which models appear in the picker. The SIE preset supports text chat and speech-to-text (`nvidia/parakeet-tdt-0.6b-v3` and `whisper`/`transcribe` models). Live voice and image generation/editing are configured separately. An additional API probe also verified streamed tool calling with `zai-org/GLM-5.4`. It is not part of the preset's current model list.
 
 ### Demo walkthrough
 
@@ -38,7 +38,7 @@ Each model returned a streamed function call in a direct API probe using a synth
 2. Ask a simple question and show the response streaming in Dialo.
 3. Ask Dialo to find an item in a demo text file already imported into the Library, with Library tools enabled. Show the tool step and the answer based on the file contents. This demonstrates SIE tool calling and Dialo's on-device tool execution in the same conversation.
 
-SIE also exposes models for document search, reranking, OCR, and transcription. Examples from the configured account's catalogue include `BAAI/bge-m3`, `Qwen/Qwen3-Reranker-0.6B`, `docling:ocr`, and `openai/whisper-large-v3-turbo`. These are candidates for future features and are outside the Android SIE chat picker. [SIE documentation and model catalogue](https://superlinked.com/docs)
+SIE also exposes models for document search, reranking, OCR, and transcription. Transcription models (such as `nvidia/parakeet-tdt-0.6b-v3` and `openai/whisper-large-v3-turbo`) can be selected in **Settings → AI → Models → Speech-to-text** for voice dictation (`VoiceDictation`). Examples from the configured account's catalogue for document search, reranking, and OCR include `BAAI/bge-m3`, `Qwen/Qwen3-Reranker-0.6B`, and `docling:ocr`; these remain candidates for future features and are outside the Android SIE picker. [SIE documentation and model catalogue](https://superlinked.com/docs)
 
 ## Repository Structure
 
@@ -66,12 +66,12 @@ dialo/
 
 ### 3. Multimodal Assistant (Chat & Real-Time Voice)
 - **Multi-Provider Support (`AiStore`, `AiApi`)**:
-  - **Superlinked SIE** — streaming text chat and tool calling with a personal SIE key
-  - **Google Gemini** (`https://generativelanguage.googleapis.com`) — Gemini Live (`bidiGenerateContent`), chat, and image models
-  - **OpenAI** (`https://api.openai.com/v1`) — Realtime, GPT chat, and image models
-  - **OpenAI-Compatible** — Any custom HTTPS endpoint
+  - **Superlinked SIE** — streaming text chat, tool calling, and speech-to-text (`nvidia/parakeet-tdt-0.6b-v3`) with a personal SIE key
+  - **Google Gemini** (`https://generativelanguage.googleapis.com`) — Gemini Live (`bidiGenerateContent`), chat, image, and speech-to-text models
+  - **OpenAI** (`https://api.openai.com/v1`) — Realtime, GPT chat, image, and speech-to-text (`whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`) models
+  - **OpenAI-Compatible** — Any custom HTTPS endpoint (including `/audio/transcriptions` for STT)
 - **Keystore-Backed Secrets**: API keys are encrypted at rest with a hardware-backed/Android Keystore key (`SecretStore`).
-- **Rich Chat UI**: Streaming responses with Markdown, tables, strikethrough, LaTeX (`Markwon`), code highlighting, camera/library image attachments, and image generation/editing (`ImageService`).
+- **Rich Chat UI**: Streaming responses with Markdown, tables, strikethrough, LaTeX (`Markwon`), code highlighting, voice dictation (`VoiceDictation`), camera/library image attachments, and image generation/editing (`ImageService`).
 - **Sakura Voice Avatar**: Real-time voice sessions (`DialoVoiceSession`, `GeminiLiveClient`) drive an animated Sakura avatar (`SakuraRigLayers`, `SakuraPcmAnalysis`, `assets/voice_avatar/`) with PCM audio lip-sync, idle motion, facial expressions, and reactions.
 
 ### 4. System Assistant Integration (`ROLE_ASSISTANT`)

@@ -459,7 +459,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val c = LocalDialerColors.current
     val scope = rememberCoroutineScope()
-    val providers = AiStore.providers.filter { role == ModelRole.CHAT || it.kind != ProviderKind.SIE }
+    val providers = AiStore.providers.filter { role == ModelRole.CHAT || role == ModelRole.SPEECH_TO_TEXT || it.kind != ProviderKind.SIE }
     val current = AiStore.selection(role)
 
     var providerId by remember { mutableStateOf(current?.providerId?.takeIf { id -> providers.any { it.id == id } } ?: providers.firstOrNull()?.id) }
@@ -484,6 +484,23 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
         }
     }
 
+    LaunchedEffect(providerId, role) {
+        val p = provider ?: return@LaunchedEffect
+        val cached = AiStore.models(p.id)
+        val hasForRole = cached.any {
+            when (role) {
+                ModelRole.VOICE -> it.voice
+                ModelRole.CHAT -> it.chat
+                ModelRole.IMAGE_GENERATION -> it.imageGen
+                ModelRole.IMAGE_EDITING -> it.imageEdit
+                ModelRole.SPEECH_TO_TEXT -> it.stt
+            }
+        }
+        if (!hasForRole && AiStore.hasKey(ctx, p.id)) {
+            refresh()
+        }
+    }
+
     val trimmedQuery = query.trim()
     val shown = AiStore.models(providerId.orEmpty())
         .filter {
@@ -492,6 +509,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                 ModelRole.CHAT -> it.chat
                 ModelRole.IMAGE_GENERATION -> it.imageGen
                 ModelRole.IMAGE_EDITING -> it.imageEdit
+                ModelRole.SPEECH_TO_TEXT -> it.stt
             }
         }
         .filter { trimmedQuery.isEmpty() || it.id.contains(trimmedQuery, ignoreCase = true) }
@@ -500,7 +518,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = c.bg) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             PageHeader("Model for ${role.label.lowercase()}", onDone) {
-                if (current != null && (role == ModelRole.IMAGE_GENERATION || role == ModelRole.IMAGE_EDITING)) {
+                if (current != null && (role == ModelRole.IMAGE_GENERATION || role == ModelRole.IMAGE_EDITING || role == ModelRole.SPEECH_TO_TEXT)) {
                     androidx.compose.material3.TextButton(onClick = { AiStore.select(ctx, role, null) }) {
                         Text("Disable", color = c.subtext)
                     }
@@ -578,7 +596,7 @@ private fun ModelPicker(role: ModelRole, onDone: () -> Unit) {
                             RadioButton(selected, { choose(m.id) }, colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.subtext))
                             Column(Modifier.padding(start = 8.dp)) {
                                 Text(m.id, fontSize = 15.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (provider?.kind == ProviderKind.SIE && m.id == AiApi.SIE_RECOMMENDED_MODEL) {
+                                if (provider?.kind == ProviderKind.SIE && ((role == ModelRole.CHAT && m.id == AiApi.SIE_RECOMMENDED_MODEL) || (role == ModelRole.SPEECH_TO_TEXT && m.id == AiApi.SIE_RECOMMENDED_STT_MODEL))) {
                                     Text("Recommended", fontSize = 13.sp, color = c.subtext)
                                 }
                             }
