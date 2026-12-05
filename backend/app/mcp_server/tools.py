@@ -326,10 +326,44 @@ async def tool_get_call_status(
     }
 
 
+async def _request_connected_device(
+    db: AsyncSession,
+    hub: DeviceConnectionHub | None,
+    user_id: UUID,
+    payload: dict[str, object],
+) -> dict[str, object] | None:
+    if hub is None:
+        return None
+    devices = (
+        await db.scalars(
+            select(Device)
+            .where(Device.user_id == user_id, Device.revoked_at.is_(None))
+            .order_by(Device.online.desc(), Device.last_seen_at.desc())
+        )
+    ).all()
+    for dev in devices:
+        if not hub.is_connected(dev.id):
+            continue
+        resp = await hub.request_device(dev.id, payload, timeout_seconds=8.0)
+        if resp and resp.get("ok"):
+            return resp
+    return None
+
+
 async def tool_get_call_result(
-    db: AsyncSession, *, user_id: UUID, scopes: set[str], call_id: str
+    db: AsyncSession,
+    hub: DeviceConnectionHub | None = None,
+    *,
+    user_id: UUID,
+    scopes: set[str],
+    call_id: str,
 ) -> dict[str, object]:
     _require_scope(scopes, "calls:read")
+    resp = await _request_connected_device(
+        db, hub, user_id, {"type": "get_call_result", "call_id": call_id}
+    )
+    if resp and isinstance(resp.get("result"), dict):
+        return resp["result"]
     job = await db.scalar(
         select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
     )
@@ -362,6 +396,7 @@ async def tool_get_call_result(
 
 async def tool_get_call_transcript(
     db: AsyncSession,
+    hub: DeviceConnectionHub | None = None,
     *,
     user_id: UUID,
     scopes: set[str],
@@ -370,6 +405,19 @@ async def tool_get_call_transcript(
     limit: int = 50,
 ) -> dict[str, object]:
     _require_scope(scopes, "transcripts:read")
+    resp = await _request_connected_device(
+        db,
+        hub,
+        user_id,
+        {
+            "type": "get_call_transcript",
+            "call_id": call_id,
+            "cursor": cursor,
+            "limit": limit,
+        },
+    )
+    if resp and isinstance(resp.get("data"), dict):
+        return resp["data"]
     job = await db.scalar(
         select(CallJob).where(CallJob.call_id == UUID(call_id), CallJob.user_id == user_id)
     )
@@ -446,6 +494,7 @@ async def tool_cancel_call(
 
 async def tool_list_calls(
     db: AsyncSession,
+    hub: DeviceConnectionHub | None = None,
     *,
     user_id: UUID,
     client_id: str,
@@ -455,6 +504,12 @@ async def tool_list_calls(
 ) -> dict[str, object]:
     _require_scope(scopes, "calls:read")
     clamped = max(1, min(100, limit))
+    if not status:
+        resp = await _request_connected_device(
+            db, hub, user_id, {"type": "list_calls", "limit": clamped}
+        )
+        if resp and isinstance(resp.get("calls"), list):
+            return {"source": "device", "calls": resp["calls"][:clamped]}
     stmt = (
         select(CallJob)
         .where(CallJob.user_id == user_id, CallJob.client_id == client_id)

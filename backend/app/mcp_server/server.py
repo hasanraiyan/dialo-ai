@@ -150,7 +150,9 @@ def create_mcp_server(
     async def get_call_result(call_id: str) -> dict[str, object]:
         user_id, _, _, scopes, _ = _auth_context()
         async with get_database().sessions() as db:
-            return await tool_get_call_result(db, user_id=user_id, scopes=scopes, call_id=call_id)
+            return await tool_get_call_result(
+                db, hub, user_id=user_id, scopes=scopes, call_id=call_id
+            )
 
     @mcp.tool(description="Retrieve speaker-labelled transcript entries for a call.")
     async def get_call_transcript(
@@ -159,7 +161,7 @@ def create_mcp_server(
         user_id, _, _, scopes, _ = _auth_context()
         async with get_database().sessions() as db:
             return await tool_get_call_transcript(
-                db, user_id=user_id, scopes=scopes, call_id=call_id, cursor=cursor, limit=limit
+                db, hub, user_id=user_id, scopes=scopes, call_id=call_id, cursor=cursor, limit=limit
             )
 
     @mcp.tool(description="Cancel a scheduled, queued, or active remote AI call.")
@@ -177,7 +179,7 @@ def create_mcp_server(
         user_id, client_id, _, scopes, _ = _auth_context()
         async with get_database().sessions() as db:
             return await tool_list_calls(
-                db, user_id=user_id, client_id=client_id, scopes=scopes, status=status, limit=limit
+                db, hub, user_id=user_id, client_id=client_id, scopes=scopes, status=status, limit=limit
             )
 
     @mcp.tool(

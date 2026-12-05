@@ -454,6 +454,107 @@ object DeviceConnection {
                     }
                 }
             }
+            "get_call_result" -> {
+                val requestId = o.optString("request_id")
+                val callId = o.optString("call_id", "").trim()
+                if (requestId.isNotBlank() && callId.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        CallRecords.init(app)
+                        val rec = CallRecords.list.firstOrNull { it.id == callId }
+                        val resp = JSONObject()
+                            .put("type", "rpc_response")
+                            .put("request_id", requestId)
+                        if (rec == null) {
+                            resp.put("ok", false)
+                        } else {
+                            val outcome = rec.notes.lastOrNull { it.kind == "Outcome" }?.text ?: "completed"
+                            val notesArr = JSONArray()
+                            rec.notes.forEach { n -> notesArr.put("[${n.kind}] ${n.text}") }
+                            val resultObj = JSONObject()
+                                .put("source", "device")
+                                .put("call_id", rec.id)
+                                .put("status", "completed")
+                                .put("outcome", outcome)
+                                .put("connected_duration_seconds", rec.durationSec)
+                                .put("summary", rec.summary)
+                                .put("key_findings", notesArr)
+                                .put("action_items", JSONArray())
+                                .put("commitments_made", JSONArray())
+                                .put("ended_by", "device")
+                                .put("transcript_available", rec.transcript.isNotEmpty())
+                            resp.put("ok", true).put("result", resultObj)
+                        }
+                        activeWs?.send(resp.toString())
+                    }
+                }
+            }
+            "get_call_transcript" -> {
+                val requestId = o.optString("request_id")
+                val callId = o.optString("call_id", "").trim()
+                val startIdx = o.optString("cursor").toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val limit = o.optInt("limit", 50).coerceIn(1, 200)
+                if (requestId.isNotBlank() && callId.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        CallRecords.init(app)
+                        val rec = CallRecords.list.firstOrNull { it.id == callId }
+                        val resp = JSONObject()
+                            .put("type", "rpc_response")
+                            .put("request_id", requestId)
+                        if (rec == null) {
+                            resp.put("ok", false)
+                        } else {
+                            val slice = rec.transcript.drop(startIdx).take(limit)
+                            val entries = JSONArray()
+                            slice.forEach { line ->
+                                entries.put(
+                                    JSONObject()
+                                        .put("speaker", line.who)
+                                        .put("offset_ms", (line.at - rec.startedAt).coerceAtLeast(0L))
+                                        .put("text", line.text)
+                                )
+                            }
+                            val nextIdx = startIdx + slice.size
+                            val dataObj = JSONObject()
+                                .put("source", "device")
+                                .put("call_id", rec.id)
+                                .put("transcript", entries)
+                                .put("complete", nextIdx >= rec.transcript.size)
+                                .put("next_cursor", if (nextIdx < rec.transcript.size) nextIdx.toString() else JSONObject.NULL)
+                            resp.put("ok", true).put("data", dataObj)
+                        }
+                        activeWs?.send(resp.toString())
+                    }
+                }
+            }
+            "list_calls" -> {
+                val requestId = o.optString("request_id")
+                val limit = o.optInt("limit", 20).coerceIn(1, 100)
+                if (requestId.isNotBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        CallRecords.init(app)
+                        val arr = JSONArray()
+                        CallRecords.list.take(limit).forEach { rec ->
+                            arr.put(
+                                JSONObject()
+                                    .put("call_id", rec.id)
+                                    .put("phone_number", rec.number)
+                                    .put("who", rec.who)
+                                    .put("objective", rec.reason)
+                                    .put("status", "completed")
+                                    .put("started_at_ms", rec.startedAt)
+                                    .put("duration_seconds", rec.durationSec)
+                                    .put("terminal", true)
+                            )
+                        }
+                        val resp = JSONObject()
+                            .put("type", "rpc_response")
+                            .put("request_id", requestId)
+                            .put("ok", true)
+                            .put("calls", arr)
+                        activeWs?.send(resp.toString())
+                    }
+                }
+            }
         }
     }
 
