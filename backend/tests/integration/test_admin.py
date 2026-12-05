@@ -5,7 +5,6 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import update
 
 from app.auth.models import DeviceSession, User
 from app.auth.settings import AuthSettings
