@@ -81,7 +81,6 @@ private sealed interface AiRoute {
     data object Persona : AiRoute
     data object Tools : AiRoute
     data object History : AiRoute
-    data object Cloud : AiRoute
     data object Library : AiRoute
     data object Memory : AiRoute
 }
@@ -95,8 +94,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
     BackHandler(enabled = route != AiRoute.Home) { route = AiRoute.Home }
 
     when (val r = route) {
-        AiRoute.Home -> AiHome(onBack, { route = AiRoute.Provider(it) }, { route = AiRoute.Models(it) }, { route = AiRoute.Automation }, { route = AiRoute.Persona }, { route = AiRoute.History }, { route = AiRoute.Tools }, { route = AiRoute.Memory }, { route = AiRoute.Library }, { route = AiRoute.Cloud })
-        AiRoute.Cloud -> DialoCloudScreen { route = AiRoute.Home }
+        AiRoute.Home -> AiHome(onBack, { route = AiRoute.Provider(it) }, { route = AiRoute.Models(it) }, { route = AiRoute.Automation }, { route = AiRoute.Persona }, { route = AiRoute.History }, { route = AiRoute.Tools }, { route = AiRoute.Memory }, { route = AiRoute.Library })
         AiRoute.Library -> LibraryScreen(onBack = { route = AiRoute.Home })
         AiRoute.Memory -> PersonalMemoryScreen { route = AiRoute.Home }
         AiRoute.Tools -> AiToolsScreen { route = AiRoute.Home }
@@ -121,7 +119,7 @@ internal fun PageHeader(title: String, onBack: (() -> Unit)?, trailing: @Composa
 }
 
 @Composable
-private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openModels: (ModelRole) -> Unit, openAutomation: () -> Unit, openPersona: () -> Unit, openHistory: () -> Unit, openTools: () -> Unit, openMemory: () -> Unit, openLibrary: () -> Unit, openCloud: () -> Unit) {
+private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openModels: (ModelRole) -> Unit, openAutomation: () -> Unit, openPersona: () -> Unit, openHistory: () -> Unit, openTools: () -> Unit, openMemory: () -> Unit, openLibrary: () -> Unit) {
     val c = LocalDialerColors.current
     val ctx = LocalContext.current
     val providers = AiStore.providers
@@ -144,8 +142,7 @@ private fun AiHome(onBack: () -> Unit, openProvider: (String?) -> Unit, openMode
                         }
                     }
                 }
-                item { TextButton(onClick = openCloud) { Text("Dialo Cloud and BYOK") } }
-                item { SectionLabel("BYOK models") }
+                item { SectionLabel("Models") }
                 item {
                     val roles = ModelRole.entries
                     roles.forEachIndexed { i, role ->

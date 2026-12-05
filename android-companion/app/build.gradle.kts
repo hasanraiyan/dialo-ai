@@ -17,9 +17,6 @@ android {
         versionName = project.findProperty("versionName")?.toString()
             ?: System.getenv("ANDROID_VERSION_NAME")
             ?: "0.1.0"
-        val googleClientId = providers.gradleProperty("dialoGoogleClientId").orNull.orEmpty()
-        require(googleClientId.isEmpty() || googleClientId.matches(Regex("[A-Za-z0-9-]+[.]apps[.]googleusercontent[.]com")))
-        buildConfigField("String", "DIALO_GOOGLE_CLIENT_ID", "\"$googleClientId\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -70,9 +67,6 @@ android {
 }
 
 dependencies {
-    implementation("androidx.credentials:credentials:1.3.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

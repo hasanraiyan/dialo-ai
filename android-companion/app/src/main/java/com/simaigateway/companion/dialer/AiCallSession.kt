@@ -472,7 +472,7 @@ object AiCallSession {
     private fun summarize(ctx: Context, r: CallRecord, permit: Long): String {
         val fallback = r.notes.lastOrNull { it.kind == "Outcome" }?.text ?: r.notes.lastOrNull()?.text
             ?: r.transcript.firstOrNull()?.let { "${it.who}: ${it.text}" } ?: "AI call with ${r.who}."
-        if (AssistantChat.byokNotReady(ctx) != null) return fallback
+        if (AssistantChat.notReady(ctx) != null) return fallback
         val sel = AiStore.chat ?: return fallback
         val provider = AiStore.provider(sel.providerId) ?: return fallback
         val key = AiStore.apiKey(ctx, provider.id) ?: return fallback
