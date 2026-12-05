@@ -4,7 +4,7 @@ import { PublicPage, Section, TextLink, REPOSITORY_URL } from "@/components/publ
 import { publicMetadata } from "@/lib/public-metadata";
 
 const APK_RELEASE_PAGE = `${REPOSITORY_URL}/releases/tag/v0.1.0`;
-const APK_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download/v0.1.0/dialo-release.apk`;
+const APK_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download/v0.1.0/app-release.apk`;
 const SETUP_GUIDE_URL = `${REPOSITORY_URL}/blob/main/SETUP.md`;
 
 const title = "Android download";
