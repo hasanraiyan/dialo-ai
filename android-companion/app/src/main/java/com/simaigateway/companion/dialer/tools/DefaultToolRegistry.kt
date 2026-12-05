@@ -89,28 +89,40 @@ object DefaultToolRegistry {
     ) {
         val gid = ToolGroups.FILESYSTEM
 
+        fun resolveVfs(): VirtualFileSystem? =
+            vfs ?: (context?.let { runCatching { VirtualFileSystem.getInstance(it) }.getOrNull() })
+
         fun makeVfsContext(): VfsContext {
-            val actualVfs = vfs ?: (context?.let { runCatching { VirtualFileSystem.getInstance(it) }.getOrNull() })
+            val actualVfs = resolveVfs()
             val settings = actualVfs?.getMemorySettings() ?: MemorySettings()
             val auth = memoryAuthProvider?.invoke()
                 ?: PersonalMemoryPolicy.authorizeTurn(settings = settings, userText = null)
+            val libTextIds = actualVfs?.let {
+                runCatching {
+                    it.listLibraryFiles(VfsContext(isUiActor = true))
+                        .filter { entry -> !entry.path.startsWith("/library/images/") }
+                        .map { entry -> entry.fileId }
+                        .toSet()
+                }.getOrNull()
+            } ?: emptySet()
             return VfsContext(
-                threadId = threadId,
+                threadId = threadId ?: "assistant",
                 memoryEnabled = settings.memoryEnabled,
                 userConfirmedPersonalMutation = false,
                 aiEnabled = context?.let { AiPower.isEnabled(it) } ?: true,
+                libraryFileIds = libTextIds,
                 memoryAuth = auth,
             )
         }
 
         fun dispatchVfs(name: String, args: JSONObject): JSONObject {
-            val actualVfs = vfs ?: (context?.let { runCatching { VirtualFileSystem.getInstance(it) }.getOrNull() })
+            val actualVfs = resolveVfs()
                 ?: return JSONObject().put("error", "VirtualFileSystem is not initialized.")
             return FileTools.dispatch(actualVfs, makeVfsContext(), name, args)
         }
 
         val vfsAvailability: AvailabilityCondition = {
-            val actualVfs = vfs ?: (context?.let { runCatching { VirtualFileSystem.getInstance(it) }.getOrNull() })
+            val actualVfs = resolveVfs()
             if (actualVfs == null && context != null) "VFS not initialized" else null
         }
 
@@ -217,7 +229,8 @@ object DefaultToolRegistry {
                 ),
                 availability = vfsAvailability,
                 handler = { args ->
-                    if (context == null || vfs == null) {
+                    val actualVfs = resolveVfs()
+                    if (context == null || actualVfs == null) {
                         JSONObject().put("error", "Library VFS unavailable")
                     } else {
                         val query = args.optString("query")
@@ -226,7 +239,7 @@ object DefaultToolRegistry {
                         val limit = args.optInt("limit", 8).coerceIn(1, 20)
                         val embedder = com.simaigateway.companion.dialer.search.CloudEmbeddingClient.currentProvider(context)
                         val index = com.simaigateway.companion.dialer.search.LibrarySearchIndex.shared(context)
-                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(vfs)
+                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(actualVfs)
                         val hits = index.search(
                             query = query,
                             documents = docs,
@@ -273,12 +286,13 @@ object DefaultToolRegistry {
                 ),
                 availability = vfsAvailability,
                 handler = {
-                    if (context == null || vfs == null) {
+                    val actualVfs = resolveVfs()
+                    if (context == null || actualVfs == null) {
                         JSONObject().put("error", "Library VFS unavailable")
                     } else {
                         val actor = com.simaigateway.companion.dialer.filesystem.VfsContext(isUiActor = true)
                         val index = com.simaigateway.companion.dialer.search.LibrarySearchIndex.shared(context)
-                        val files = vfs.listLibraryFiles(actor).filter { !it.path.startsWith("/library/images/") }
+                        val files = actualVfs.listLibraryFiles(actor).filter { !it.path.startsWith("/library/images/") }
                         val arr = org.json.JSONArray()
                         files.forEach { entry ->
                             arr.put(
@@ -315,11 +329,12 @@ object DefaultToolRegistry {
                 ),
                 availability = vfsAvailability,
                 handler = { args ->
-                    if (context == null || vfs == null) {
+                    val actualVfs = resolveVfs()
+                    if (context == null || actualVfs == null) {
                         JSONObject().put("error", "Library VFS unavailable")
                     } else {
                         val target = args.optString("doc").trim()
-                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(vfs)
+                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(actualVfs)
                         val doc = docs.firstOrNull {
                             it.fileId == target || it.path == target || it.path.substringAfterLast('/') == target
                         }
@@ -341,6 +356,58 @@ object DefaultToolRegistry {
                                 .put("file_id", doc.fileId)
                                 .put("path", doc.path)
                                 .put("outline", arr)
+                        }
+                    }
+                },
+            )
+        )
+
+        // read_library_doc
+        registry.registerTool(
+            RegisteredTool(
+                definition = ToolDefinition(
+                    qualifiedId = "$gid.read_library_doc",
+                    nativeName = "read_library_doc",
+                    groupId = gid,
+                    description = "Read a bounded range of lines from an imported Library text/PDF/Word document by file_id, path, or filename.",
+                    args = listOf(
+                        ArgSchema("doc", "string", "Document file_id, path, or filename.", required = true, maxLength = 256),
+                        ArgSchema("start_line", "integer", "1-based starting line number (default 1).", minimum = 1),
+                        ArgSchema("max_lines", "integer", "Maximum lines to return (1-200, default 80).", minimum = 1, maximum = 200),
+                    ),
+                    aliases = listOf("read_library_doc", "read_document_lines"),
+                    keywords = listOf("read library", "read pdf", "read word", "document lines"),
+                    supportedRuntimes = ToolRuntime.BOTH,
+                    policy = ToolExecutionPolicy(riskLevel = RiskLevel.READ_ONLY, requiresUnlockedDevice = true),
+                ),
+                availability = vfsAvailability,
+                handler = { args ->
+                    val actualVfs = resolveVfs()
+                    if (context == null || actualVfs == null) {
+                        JSONObject().put("error", "Library VFS unavailable")
+                    } else {
+                        val target = args.optString("doc").trim()
+                        val startLine = args.optInt("start_line", 1).coerceAtLeast(1)
+                        val maxLines = args.optInt("max_lines", 80).coerceIn(1, 200)
+                        val docs = com.simaigateway.companion.dialer.search.LibrarySearchIndex.loadDocuments(actualVfs)
+                        val doc = docs.firstOrNull {
+                            it.fileId == target || it.path == target || it.path.substringAfterLast('/') == target
+                        }
+                        if (doc == null) {
+                            JSONObject().put("error", "Document not found: $target")
+                        } else {
+                            val lines = doc.text.lines()
+                            val fromIdx = (startLine - 1).coerceAtMost(lines.size)
+                            val toIdx = (fromIdx + maxLines).coerceAtMost(lines.size)
+                            val slice = lines.subList(fromIdx, toIdx).joinToString("\n")
+                            JSONObject()
+                                .put("file_id", doc.fileId)
+                                .put("path", doc.path)
+                                .put("start_line", startLine)
+                                .put("end_line", toIdx)
+                                .put("total_lines", lines.size)
+                                .put("has_more", toIdx < lines.size)
+                                .put("content", slice)
                         }
                     }
                 },

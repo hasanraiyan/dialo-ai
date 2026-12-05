@@ -24,6 +24,7 @@ object ToolLabels {
         "search_library" to Label("Search Library documents", "Find relevant sections in uploaded PDF, Word, or text files."),
         "list_library_docs" to Label("List Library documents", "Show imported PDF, Word, and text files with IDs and index status."),
         "get_doc_outline" to Label("Document outline", "Show section headings and line ranges of a Library document."),
+        "read_library_doc" to Label("Read Library document", "Read specific lines from an imported PDF, Word, or text document."),
         // Rules and automation
         "list_rules" to Label("Read call assistant settings", "Shows the phone-call assistant's persona and incoming-call rules."),
         "propose_rule" to Label("Add a call rule", "Saves when to ring you, let the assistant answer, or decline."),

@@ -245,9 +245,11 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
     val memSettings by vfs.memorySettings.collectAsState()
     val scrollScope = rememberCoroutineScope()
     var importError by remember(threadId) { mutableStateOf<String?>(null) }
+    var importingAttachment by remember(threadId) { mutableStateOf(false) }
     fun handlePickedImage(uri: android.net.Uri?) {
         if (uri == null) return
         importError = null
+        importingAttachment = true
         scrollScope.launch {
             try {
                 val item = importLibraryItemFromUri(ctx, vfs, uri)
@@ -262,6 +264,8 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                 throw e
             } catch (e: Exception) {
                 importError = e.message?.takeIf { it.isNotBlank() } ?: "Could not attach the selected file."
+            } finally {
+                importingAttachment = false
             }
         }
     }
@@ -425,10 +429,11 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                             fileDraft = null
                         }
                     },
-                    sendReady = canCompose && (selectedImage == null || imageSupported),
+                    sendReady = canCompose && !importingAttachment && (selectedImage == null || imageSupported),
                     attachment = selectedImage,
                     onPreviewAttachment = { historyImage = it },
                     fileAttachment = selectedFile,
+                    importingAttachment = importingAttachment,
                     onPreviewFileAttachment = { presentedFile = PresentedFileRef(it.path, it.fileId.value, it.name, it.revision.value) },
                     onRemoveFile = { fileDraft = null },
                     attachmentNotice = importError ?: if (selectedImage != null && !imageSupported) {
@@ -805,6 +810,7 @@ internal fun ChatComposer(
     attachment: ChatImageReference? = null,
     onPreviewAttachment: ((ChatImageReference) -> Unit)? = null,
     fileAttachment: ChatFileReference? = null,
+    importingAttachment: Boolean = false,
     onPreviewFileAttachment: ((ChatFileReference) -> Unit)? = null,
     attachmentNotice: String? = null,
     onAttachImage: ((AttachmentSource) -> Unit)? = null,
@@ -868,6 +874,32 @@ internal fun ChatComposer(
                         ) {
                             Icon(Icons.Filled.Close, contentDescription = "Remove image", modifier = Modifier.size(18.dp))
                         }
+                    }
+                }
+            }
+            if (importingAttachment) {
+                Surface(
+                    color = c.bg,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.Start)
+                        .padding(start = 14.dp, end = 8.dp, bottom = 8.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = c.accent,
+                        )
+                        Text(
+                            "Preparing attachment…",
+                            color = c.subtext,
+                            fontSize = 13.sp,
+                        )
                     }
                 }
             }
