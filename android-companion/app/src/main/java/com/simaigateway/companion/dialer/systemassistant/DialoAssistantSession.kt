@@ -123,6 +123,7 @@ import com.simaigateway.companion.dialer.DialoMarkdown
 import com.simaigateway.companion.dialer.FollowConversationEnd
 import com.simaigateway.companion.dialer.DialoVoicePhase
 import com.simaigateway.companion.dialer.DialoVoiceSession
+import com.simaigateway.companion.dialer.SakuraPortrait
 import com.simaigateway.companion.dialer.LocalDialerColors
 import com.simaigateway.companion.dialer.Proposal
 import com.simaigateway.companion.dialer.ProposalStatus
@@ -466,9 +467,8 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
         )
-        @Suppress("DEPRECATION")
         w.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN,
         )
     }
@@ -712,7 +712,8 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 80.dp, max = 300.dp),
+                        .weight(1f, fill = false)
+                        .heightIn(min = 60.dp, max = 300.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -909,6 +910,17 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (!voiceSession.keyboardMode) {
+                SakuraPortrait(
+                    phase = phase,
+                    muted = voiceSession.muted,
+                    playbackMouth = voiceSession.mouthTarget,
+                    emotionOverride = voiceSession.avatarEmotion,
+                    reaction = voiceSession.avatarReaction,
+                    reactionId = voiceSession.avatarReactionId,
+                    size = 84.dp,
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

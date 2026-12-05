@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -248,13 +249,14 @@ internal fun DialoVoiceDock(
 }
 
 @Composable
-private fun SakuraPortrait(
+internal fun SakuraPortrait(
     phase: DialoVoicePhase,
     muted: Boolean,
     playbackMouth: SakuraMouthPose,
     emotionOverride: SakuraEmotion?,
     reaction: SakuraReaction?,
-    reactionId: Int
+    reactionId: Int,
+    size: Dp = 112.dp,
 ) {
     val c = LocalDialerColors.current
     val emotion = emotionOverride ?: when (phase) {
@@ -355,7 +357,7 @@ private fun SakuraPortrait(
         phase == DialoVoicePhase.LISTENING -> c.accent.copy(alpha = 0.55f)
         else -> c.divider
     }
-    Box(Modifier.size(112.dp).clip(CircleShape).border(2.dp, ring, CircleShape)
+    Box(Modifier.size(size).clip(CircleShape).border(2.dp, ring, CircleShape)
         .clickable(onClickLabel = "Blink") { blinkRequest.intValue++ }
         .pointerInput(Unit) {
             detectDragGestures(
