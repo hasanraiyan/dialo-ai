@@ -8,8 +8,11 @@ import com.simaigateway.companion.dialer.AiCallSessionListener
 import com.simaigateway.companion.dialer.AiPower
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 interface RemoteTelephonyAdapter {
@@ -70,6 +73,12 @@ class RemoteCallDispatcher(
     private val _latestEvent = MutableStateFlow<RemoteCallSnapshot?>(null)
     val latestEvent: StateFlow<RemoteCallSnapshot?> = _latestEvent.asStateFlow()
 
+    private val _transcriptEvents = MutableSharedFlow<Pair<RemoteCallSnapshot, TranscriptEntry>>(extraBufferCapacity = 64)
+    val transcriptEvents: SharedFlow<Pair<RemoteCallSnapshot, TranscriptEntry>> = _transcriptEvents.asSharedFlow()
+
+    private val _resultEvents = MutableSharedFlow<RemoteCallSnapshot>(extraBufferCapacity = 16)
+    val resultEvents: SharedFlow<RemoteCallSnapshot> = _resultEvents.asSharedFlow()
+
     private val sessionListener = object : AiCallSessionListener {
         override fun onConnecting(callId: String) {
             update(callId) {
@@ -94,16 +103,18 @@ class RemoteCallDispatcher(
         }
 
         override fun onTranscript(callId: String, speaker: String, text: String, offsetMs: Long) {
-            update(callId) { snap ->
+            val entry = TranscriptEntry(speaker = speaker, offsetMs = offsetMs, text = text.trimStart())
+            val updated = store.updateSnapshot(callId) { snap ->
                 val list = snap.transcript.toMutableList()
                 val last = list.lastOrNull()
                 if (last != null && last.speaker == speaker) {
                     list[list.lastIndex] = last.copy(text = last.text + text)
                 } else {
-                    list.add(TranscriptEntry(speaker = speaker, offsetMs = offsetMs, text = text.trimStart()))
+                    list.add(entry)
                 }
-                snap.copy(transcript = list)
-            }
+                snap.copy(transcript = list, updatedAtMs = System.currentTimeMillis())
+            } ?: return
+            _transcriptEvents.tryEmit(updated.snapshot to entry)
         }
 
         override fun onNote(callId: String, kind: String, text: String) {
@@ -173,12 +184,15 @@ class RemoteCallDispatcher(
         }
 
         override fun onSummaryReady(callId: String, summary: String, outcome: String?) {
-            update(callId) {
+            val updated = store.updateSnapshot(callId) {
                 it.copy(
                     summary = summary,
                     outcome = outcome ?: it.outcome ?: "completed",
+                    updatedAtMs = System.currentTimeMillis(),
                 )
-            }
+            } ?: return
+            _resultEvents.tryEmit(updated.snapshot)
+            _latestEvent.value = updated.snapshot
         }
     }
 

@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.mcp_oauth.service import verify_pkce_s256
 from app.mcp_oauth.verifier import DialoTokenVerifier
+from app.mcp_server.tasks import map_call_status_to_task_status
 
 
 def test_pkce_s256_verification() -> None:
@@ -83,3 +84,13 @@ def test_authenticated_mcp_initialize_and_tools_list() -> None:
         )
         assert resp.status_code == 200
         assert "Dialo Telephony" in resp.text
+        assert '"tasks"' in resp.text
+
+
+def test_mcp_task_status_mapping() -> None:
+    assert map_call_status_to_task_status("accepted") == "working"
+    assert map_call_status_to_task_status("in_progress") == "working"
+    assert map_call_status_to_task_status("awaiting_approval") == "input_required"
+    assert map_call_status_to_task_status("completed") == "completed"
+    assert map_call_status_to_task_status("cancelled") == "cancelled"
+    assert map_call_status_to_task_status("failed") == "failed"

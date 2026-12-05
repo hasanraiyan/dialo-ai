@@ -40,6 +40,16 @@ class RemoteCallService : Service() {
                 }
             }
         }
+        serviceScope.launch {
+            disp.transcriptEvents.collect { (snap, entry) ->
+                DeviceConnection.pushTranscriptEntry(applicationContext, snap, entry)
+            }
+        }
+        serviceScope.launch {
+            disp.resultEvents.collect { snap ->
+                DeviceConnection.pushCallResult(applicationContext, snap)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

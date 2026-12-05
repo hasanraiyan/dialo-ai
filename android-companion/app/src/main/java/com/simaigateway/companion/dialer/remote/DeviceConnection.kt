@@ -216,7 +216,7 @@ object DeviceConnection {
     }
 
     fun pushCallSnapshot(ctx: Context, snapshot: RemoteCallSnapshot) {
-        val ws = activeWs ?: return
+        val ws = activeWs
         val seq = eventSeq.getAndIncrement()
         val eventPayload = JSONObject()
             .put("seq", seq)
@@ -227,7 +227,7 @@ object DeviceConnection {
             .put("failure_code", snapshot.failureCode ?: JSONObject.NULL)
             .put("failure_message", snapshot.failureMessage ?: JSONObject.NULL)
             .put("ended_by", snapshot.endedBy ?: JSONObject.NULL)
-        ws.send(
+        ws?.send(
             JSONObject()
                 .put("type", "call_event")
                 .put("call_id", snapshot.callId)
@@ -235,20 +235,66 @@ object DeviceConnection {
                 .toString()
         )
         if (snapshot.status.isTerminal && !snapshot.summary.isNullOrBlank()) {
-            val resPayload = JSONObject()
-                .put("outcome", snapshot.outcome ?: snapshot.status.wireName)
-                .put("summary", snapshot.summary)
-                .put("key_findings", JSONArray(snapshot.keyFindings))
-                .put("action_items", JSONArray(snapshot.actionItems))
-                .put("commitments_made", JSONArray(snapshot.commitmentsMade))
-                .put("transcript_available", snapshot.transcript.isNotEmpty())
-            ws.send(
+            pushCallResult(ctx, snapshot)
+        }
+    }
+
+    fun pushTranscriptEntry(ctx: Context, snapshot: RemoteCallSnapshot, entry: TranscriptEntry) {
+        val ws = activeWs ?: return
+        val seq = eventSeq.getAndIncrement()
+        val payload = JSONObject()
+            .put("speaker", entry.speaker)
+            .put("offset_ms", entry.offsetMs)
+            .put("text", entry.text)
+        val eventPayload = JSONObject()
+            .put("seq", seq)
+            .put("event_type", "transcript")
+            .put("status", snapshot.status.wireName)
+            .put("phone_state", snapshot.phoneState.wireName)
+            .put("agent_state", snapshot.agentState.wireName)
+            .put("payload", payload)
+        ws.send(
+            JSONObject()
+                .put("type", "call_event")
+                .put("call_id", snapshot.callId)
+                .put("data", eventPayload)
+                .toString()
+        )
+    }
+
+    fun pushCallResult(ctx: Context, snapshot: RemoteCallSnapshot) {
+        val resPayload = JSONObject()
+            .put("outcome", snapshot.outcome ?: snapshot.status.wireName)
+            .put("summary", snapshot.summary ?: "")
+            .put("key_findings", JSONArray(snapshot.keyFindings))
+            .put("action_items", JSONArray(snapshot.actionItems))
+            .put("commitments_made", JSONArray(snapshot.commitmentsMade))
+            .put("transcript_available", snapshot.transcript.isNotEmpty())
+        val ws = activeWs
+        if (ws != null) {
+            val sent = ws.send(
                 JSONObject()
                     .put("type", "call_result")
                     .put("call_id", snapshot.callId)
                     .put("data", resPayload)
                     .toString()
             )
+            if (sent) return
+        }
+        // HTTPS fallback if WebSocket is temporarily disconnected
+        val app = ctx.applicationContext
+        val base = CloudAuthManager.backendUrl(app)
+        val devToken = CloudAuthManager.currentDeviceToken(app) ?: return
+        if (base.isBlank()) return
+        scope.launch {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$base/api/v1/gateway/device/jobs/${snapshot.callId}/result")
+                    .header("x-device-token", devToken)
+                    .post(resPayload.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+                http.newCall(req).execute().close()
+            }
         }
     }
 
@@ -298,7 +344,19 @@ object DeviceConnection {
             }
         })
         activeWs = socket
-        done.await()
+        val heartbeatJob = scope.launch {
+            while (!done.isCompleted && activeWs === socket) {
+                delay(30_000L)
+                if (activeWs === socket) {
+                    runCatching { sendReadiness(app, socket) }
+                }
+            }
+        }
+        try {
+            done.await()
+        } finally {
+            heartbeatJob.cancel()
+        }
     }
 
     private fun sendReadiness(app: Context, ws: WebSocket) {

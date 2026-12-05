@@ -11,6 +11,7 @@ from app.db.session import Database
 from app.gateway.service import DeviceConnectionHub
 from app.mcp_oauth.schemas import ALL_MCP_SCOPES
 from app.mcp_oauth.verifier import DialoTokenVerifier
+from app.mcp_server.tasks import DialoTaskStore
 from app.mcp_server.tools import (
     tool_cancel_call,
     tool_get_call_result,
@@ -54,6 +55,7 @@ def create_mcp_server(
             validate_token_resource=False,
         ),
     )
+    mcp._mcp_server.experimental.enable_tasks(store=DialoTaskStore(get_database))
 
     @mcp.tool(description="Discover authorized phones and SIMs for remote AI calling.")
     async def list_devices() -> dict[str, object]:
