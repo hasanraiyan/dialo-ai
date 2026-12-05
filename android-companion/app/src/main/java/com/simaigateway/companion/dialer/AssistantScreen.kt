@@ -1,13 +1,17 @@
 package com.simaigateway.companion.dialer
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +59,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -81,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +111,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -127,6 +134,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.simaigateway.companion.R
 import io.noties.markwon.Markwon
 import kotlinx.coroutines.delay
@@ -405,6 +413,13 @@ internal fun AssistantScreen(navigation: AssistantBackStack, onOpenAiSettings: (
                     busy = busy,
                     onSend = {
                         if (AssistantChat.send(ctx, input, selectedImage, selectedFile)) {
+                            input = ""
+                            imageDraft = null
+                            fileDraft = null
+                        }
+                    },
+                    onSendDictated = { dictated ->
+                        if (AssistantChat.send(ctx, dictated, selectedImage, selectedFile)) {
                             input = ""
                             imageDraft = null
                             fileDraft = null
@@ -793,10 +808,35 @@ internal fun ChatComposer(
     allowExternalImagePickers: Boolean = true,
     onRemoveImage: (() -> Unit)? = null,
     onRemoveFile: (() -> Unit)? = null,
+    enableDictation: Boolean = onVoice != null,
+    onSendDictated: ((String) -> Unit)? = null,
+    onDictationPermissionDenied: (() -> Unit)? = null,
 ) {
+    val ctx = LocalContext.current
     val c = LocalDialerColors.current
-    val voiceAction = onVoice?.takeIf { !busy && value.isBlank() && attachment == null && fileAttachment == null }
-    val canAct = busy || voiceAction != null || (sendReady && (value.isNotBlank() || attachment != null || fileAttachment != null))
+    val scope = rememberCoroutineScope()
+    val dictation = remember { VoiceDictationController(scope) }
+    DisposableEffect(Unit) { onDispose { dictation.dispose() } }
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) dictation.start() else onDictationPermissionDenied?.invoke()
+    }
+    fun startDictation() {
+        val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            dictation.start()
+        } else if (onDictationPermissionDenied != null) {
+            onDictationPermissionDenied()
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    fun mergeDictated(existing: String, spoken: String): String =
+        listOf(existing.trimEnd(), spoken.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+
+    val isRecording = dictation.phase == DictationPhase.RECORDING
+    val isTranscribing = dictation.phase == DictationPhase.TRANSCRIBING
+    val voiceAction = onVoice?.takeIf { !busy && !isRecording && !isTranscribing && value.isBlank() && attachment == null && fileAttachment == null }
+    val canAct = busy || voiceAction != null || isRecording || (sendReady && !isTranscribing && (value.isNotBlank() || attachment != null || fileAttachment != null))
     var attachmentsOpen by remember { mutableStateOf(false) }
     val inputStyle = TextStyle(color = c.text, fontSize = 16.sp, lineHeight = 22.sp)
 
@@ -867,60 +907,136 @@ internal fun ChatComposer(
             attachmentNotice?.let {
                 Text(it, color = c.subtext, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = ready,
-                minLines = 2,
-                maxLines = 5,
-                textStyle = inputStyle,
-                cursorBrush = SolidColor(c.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                modifier = inputModifier.fillMaxWidth()
-                    .padding(start = 14.dp, end = 8.dp),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (value.isEmpty()) {
-                            Text(
-                                placeholder,
-                                style = inputStyle.copy(color = c.subtext),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            dictation.error?.let {
+                Text(it, color = c.red, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+            }
+            if (isRecording) {
+                DictationWaveform(
+                    levels = dictation.levels,
+                    dotColor = c.subtext.copy(alpha = 0.55f),
+                    activeColor = c.accent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 14.dp),
+                )
+            } else {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    enabled = ready && !isTranscribing,
+                    minLines = 2,
+                    maxLines = 5,
+                    textStyle = inputStyle,
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    modifier = inputModifier.fillMaxWidth()
+                        .padding(start = 14.dp, end = 8.dp),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (value.isEmpty()) {
+                                Text(
+                                    if (isTranscribing) "Transcribing…" else placeholder,
+                                    style = inputStyle.copy(color = c.subtext),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
                         }
-                        innerTextField()
                     }
-                }
-            )
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp)) {
-                if (onAttachImage != null) {
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onAttachImage != null && !isRecording) {
                     IconButton(onClick = { attachmentsOpen = true }) {
                         Icon(Icons.Filled.Add, contentDescription = "Attach", tint = c.text)
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (isRecording) {
+                    IconButton(
+                        onClick = {
+                            dictation.stopAndTranscribe(ctx) { spoken ->
+                                onValueChange(mergeDictated(value, spoken))
+                            }
+                        },
+                    ) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(c.bg)
+                                .border(1.dp, c.divider, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Stop,
+                                contentDescription = "Stop recording",
+                                tint = c.text,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                } else if (enableDictation && !busy && !isTranscribing && ready) {
+                    IconButton(onClick = ::startDictation) {
+                        Icon(
+                            Icons.Filled.Mic,
+                            contentDescription = "Voice dictation",
+                            tint = c.text,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
                 IconButton(
-                    onClick = if (busy) onStop else voiceAction ?: onSend,
-                    enabled = canAct
+                    onClick = {
+                        when {
+                            busy -> onStop()
+                            isRecording -> dictation.stopAndTranscribe(ctx) { spoken ->
+                                val combined = mergeDictated(value, spoken)
+                                if (onSendDictated != null) {
+                                    onSendDictated(combined)
+                                } else {
+                                    onValueChange(combined)
+                                }
+                            }
+                            voiceAction != null -> voiceAction()
+                            else -> onSend()
+                        }
+                    },
+                    enabled = canAct && !isTranscribing
                 ) {
                     Box(
-                        Modifier.size(36.dp).clip(CircleShape).background(if (canAct) c.accent else c.bg),
+                        Modifier.size(36.dp).clip(CircleShape).background(if (canAct || isTranscribing) c.accent else c.bg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            when {
-                                busy -> Icons.Filled.Stop
-                                voiceAction != null -> Icons.Filled.GraphicEq
-                                else -> Icons.Filled.ArrowUpward
-                            },
-                            contentDescription = when {
-                                busy -> "Stop generating"
-                                voiceAction != null -> "Start voice chat"
-                                else -> "Send message"
-                            },
-                            tint = if (canAct) MaterialTheme.colorScheme.onPrimary else c.subtext,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (isTranscribing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(
+                                when {
+                                    busy -> Icons.Filled.Stop
+                                    isRecording -> Icons.Filled.ArrowUpward
+                                    voiceAction != null -> Icons.Filled.GraphicEq
+                                    else -> Icons.Filled.ArrowUpward
+                                },
+                                contentDescription = when {
+                                    busy -> "Stop generating"
+                                    isRecording -> "Send voice message"
+                                    voiceAction != null -> "Start voice chat"
+                                    else -> "Send message"
+                                },
+                                tint = if (canAct) MaterialTheme.colorScheme.onPrimary else c.subtext,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -974,6 +1090,47 @@ internal fun ChatComposer(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DictationWaveform(
+    levels: List<Float>,
+    dotColor: Color,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val spacing = 6.dp.toPx()
+        val count = ((size.width / spacing).toInt()).coerceAtLeast(1)
+        val centerY = size.height / 2f
+        val maxBarHalf = (size.height * 0.36f).coerceAtLeast(3.dp.toPx())
+        val baseRadius = 1.6.dp.toPx()
+        val startOffset = count - levels.size
+        for (i in 0 until count) {
+            val x = i * spacing + spacing / 2f
+            val level = if (i >= startOffset && levels.isNotEmpty()) {
+                levels[i - startOffset]
+            } else {
+                0f
+            }
+            if (level <= 0.08f) {
+                drawCircle(
+                    color = dotColor,
+                    radius = baseRadius,
+                    center = Offset(x, centerY),
+                )
+            } else {
+                val halfH = (level * maxBarHalf).coerceAtLeast(baseRadius)
+                drawLine(
+                    color = activeColor,
+                    start = Offset(x, centerY - halfH),
+                    end = Offset(x, centerY + halfH),
+                    strokeWidth = baseRadius * 2f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
             }
         }
     }

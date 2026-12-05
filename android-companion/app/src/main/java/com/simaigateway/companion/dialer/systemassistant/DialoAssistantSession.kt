@@ -816,6 +816,12 @@ class DialoAssistantSession(context: Context) : VoiceInteractionSession(context)
                             input = ""
                         }
                     },
+                    onSendDictated = { dictated ->
+                        if (AssistantChat.send(context, dictated)) {
+                            input = ""
+                        }
+                    },
+                    onDictationPermissionDenied = { micPermissionError = true },
                     sendReady = canCompose,
                     onAttachImage = null,
                     onStop = AssistantChat::stop,
