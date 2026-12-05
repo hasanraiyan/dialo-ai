@@ -5,7 +5,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.control.schemas import Starter
 from app.core.config import load_settings
-from app.credits.config import Cap
+from app.credits.config import DEFAULT_STARTER_MICROCREDITS, SUBUNITS, Cap
 
 
 @pytest.mark.parametrize(
@@ -47,3 +47,7 @@ def test_deprecated_billing_environment_values_have_no_effect(
         "recovery_interval": 45,
         "reconciliation_grace_seconds": 300,
     }
+
+
+def test_default_starter_grant_is_five_dollars() -> None:
+    assert DEFAULT_STARTER_MICROCREDITS == 5 * SUBUNITS == 5_000_000

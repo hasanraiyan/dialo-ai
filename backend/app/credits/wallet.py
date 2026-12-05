@@ -10,7 +10,7 @@ from app.auth.service import Principal
 from app.auth.types import Role
 from app.control.policy import current_policy
 from app.core.identifiers import new_uuid7
-from app.credits.config import MAX_SUBUNITS
+from app.credits.config import DEFAULT_STARTER_MICROCREDITS, MAX_SUBUNITS
 from app.credits.errors import CreditError as CreditError
 from app.credits.models import CreditTransaction, Grant, StarterPolicy, Wallet
 from app.observability.service import erase_user_records
@@ -202,11 +202,12 @@ class CreditAccountHooks(AccountHooks):
         if existing is None:
             now = await clock(db)
             days = starter.expiry_days
+            amount = starter.amount_microcredits or DEFAULT_STARTER_MICROCREDITS
             await grant(
                 db,
                 wallet,
                 now,
-                starter.amount_microcredits,
+                amount,
                 "starter",
                 expires_at=now + timedelta(days=days) if days else None,
             )
