@@ -11,6 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.simaigateway.companion.dialer.remote.CallExecutionLock
+import com.simaigateway.companion.dialer.remote.RemoteCallPolicy
+import com.simaigateway.companion.dialer.remote.RemoteCallRequest
 import com.simaigateway.companion.lab.LabLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,12 +29,25 @@ import java.util.concurrent.Executors
 data class TLine(val who: String, val text: String)   // who: "Caller", "AI", "You"
 data class NoteItem(val kind: String, val text: String)
 
+interface AiCallSessionListener {
+    fun onConnecting(callId: String) {}
+    fun onConnected(callId: String) {}
+    fun onTranscript(callId: String, speaker: String, text: String, offsetMs: Long) {}
+    fun onNote(callId: String, kind: String, text: String) {}
+    fun onHumanTakeover(callId: String, reason: String) {}
+    fun onTimedOut(callId: String) {}
+    fun onFailed(callId: String, reason: String) {}
+    fun onEnded(callId: String, endedBy: String) {}
+    fun onSummaryReady(callId: String, summary: String, outcome: String?) {}
+}
+
 /**
  * The AI taking over a live call. Gemini Live hears the caller (through the shell helper) and speaks into the call.
  * Each session is new and owns its own scratchpad; nothing carries over between calls.
  */
 object AiCallSession {
     var active by mutableStateOf(false); private set
+    var activeCallId by mutableStateOf<String?>(null); private set
     var status by mutableStateOf(""); private set
     var flagged by mutableStateOf<String?>(null); private set
     /** Why the AI is on this call, e.g. the rule that matched, or "You handed it over". */
@@ -57,12 +73,17 @@ object AiCallSession {
     private var localTrack: AudioTrack? = null
     private var call: Call? = null
     @Volatile private var outgoingCall = false
+    @Volatile private var remoteOwned = false
+    @Volatile private var maxDurationOverrideSec: Int? = null
+    @Volatile private var languageOverride: String = ""
+    @Volatile private var endedByLabel: String = ""
+    @Volatile private var sessionListener: AiCallSessionListener? = null
     private var appCtx: Context? = null
     private var startedAt = 0L
     private var callNumber = ""
     private var intentUsed = ""
     private val timeline = ArrayList<Pair<Long, String>>()
-    @Volatile private var armedIntent: String? = null     // an outgoing AI call waiting for its call to appear
+    @Volatile private var pendingRequest: RemoteCallRequest? = null     // an outgoing AI call waiting for its call to appear
     @Volatile private var armedAt = 0L
     private var wasMuted = false
     private var changedMicMute = false
@@ -113,18 +134,44 @@ object AiCallSession {
         return null
     }
 
-    fun start(ctx: Context, target: Call, intent: String, why: String = "You handed the call to the AI", outgoing: Boolean = false) {
+    fun start(
+        ctx: Context,
+        target: Call,
+        intent: String,
+        why: String = "You handed the call to the AI",
+        outgoing: Boolean = false,
+        callId: String? = null,
+        maxDurationSeconds: Int? = null,
+        remoteOwned: Boolean = false,
+        language: String = "",
+        listener: AiCallSessionListener? = null,
+    ) {
         if (active) return
         val app = ctx.applicationContext
         appCtx = app
         outgoingCall = outgoing
+        this.remoteOwned = remoteOwned
+        maxDurationOverrideSec = maxDurationSeconds
+        languageOverride = language.trim()
+        endedByLabel = ""
+        sessionListener = listener
         AiAutomation.init(app)
         AiPersonaStore.init(app)
         reason = why
-        notReady(app)?.let { status = it; return }
+        notReady(app)?.let {
+            status = it
+            if (callId != null) {
+                listener?.onFailed(callId, it)
+                CallExecutionLock.release(callId)
+            }
+            return
+        }
         val sel = AiStore.voice!!
         val key = AiStore.apiKey(app, sel.providerId).orEmpty()
         val gen = ++generation
+        val resolvedCallId = callId ?: CallManager.callIdOf(target) ?: java.util.UUID.randomUUID().toString()
+        CallManager.bindCallId(target, resolvedCallId)
+        activeCallId = resolvedCallId
         wasMuted = DialerInCallService.instance?.callAudioState?.isMuted == true
         changedMicMute = false
         active = true; flagged = null; status = "Connecting…"
@@ -132,6 +179,7 @@ object AiCallSession {
         startedAt = System.currentTimeMillis(); callNumber = CallManager.numberOf(target); intentUsed = intent.trim()
         timeline.add(startedAt to "AI took the call ($why)")
         call = target
+        listener?.onConnecting(resolvedCallId)
         scope.launch {
             if (!HelperControl.isUp()) { fail(gen, "The audio helper isn't running. Start it in Settings → Setup."); return@launch }
             main.post {
@@ -142,7 +190,15 @@ object AiCallSession {
             }
             if (listenIn) audioExecutor.execute { if (gen == generation) ensureLocalTrack() }
             val goal = intent.trim().ifEmpty { AiAutomation.defaultInstruction }
-            val c = GeminiLiveClient(key, sel.model, systemPrompt(goal, outgoingCall), liveTools, callbacks(gen), AiPersonaStore.current.voice)
+            val c = GeminiLiveClient(
+                apiKey = key,
+                model = sel.model,
+                system = systemPrompt(goal, outgoingCall),
+                tools = liveTools,
+                cb = callbacks(gen),
+                voice = AiPersonaStore.current.voice,
+                setupTimeoutMs = RemoteCallPolicy.AI_CONNECTION_SETUP_TIMEOUT_MS,
+            )
             synchronized(lock) {
                 if (gen != generation || !AiPower.enabled.value) {
                     c.close()
@@ -171,23 +227,37 @@ object AiCallSession {
     fun takeOver(message: String = "You have the call.") {
         generation++
         val wasActive = active
-        if (wasActive) timeline.add(System.currentTimeMillis() to message)
+        val cid = activeCallId
+        val listener = sessionListener
+        if (wasActive) {
+            if (endedByLabel.isBlank()) endedByLabel = "human_takeover"
+            timeline.add(System.currentTimeMillis() to message)
+        }
         stopInternal(unmute = true)
-        if (wasActive) status = message
+        if (wasActive) {
+            status = message
+            if (cid != null) listener?.onHumanTakeover(cid, message)
+        }
     }
 
     internal fun disableAi() {
-        armedIntent = null
+        pendingRequest?.let { CallExecutionLock.release(it.callId) }
+        pendingRequest = null
         if (active) takeOver("Dialo AI is off. You have the call.")
     }
 
-    /** Called when the call is gone. */
-    fun onCallEnded() {
+    /** Called when a call is removed from Telecom. Only finalizes if [endedCall] matches the active AI call. */
+    fun onCallEnded(endedCall: Call? = null) {
         if (!active) return
+        if (endedCall != null && call != null && endedCall !== call) return
         generation++
+        val cid = activeCallId
+        val listener = sessionListener
+        val endedBy = endedByLabel.ifBlank { "recipient" }
         timeline.add(System.currentTimeMillis() to "Call ended")
         stopInternal(unmute = false)
         status = "Call ended."
+        if (cid != null) listener?.onEnded(cid, endedBy)
     }
 
     /** Drops leftover text such as "Call ended." from a previous call, so it never shows on a new one. */
@@ -215,6 +285,7 @@ object AiCallSession {
         val pe = AiPersonaStore.current
         val owner = pe.ownerName.trim().ifEmpty { "the phone's owner" }
         val assistantName = pe.assistantName.trim()
+        val effectiveLanguage = languageOverride.ifBlank { pe.language }
         val goal = intent.trim().ifEmpty { "Find out who is calling and why, take a clear message, and say $owner will get back to them." }
         val genderInstruction = when (AiPersonaStore.VOICE_GENDERS[pe.voice] ?: pe.gender) {
             "Female" -> "Speak as a female assistant and consistently use feminine first-person grammar and verb forms in gendered languages (for example, in Hindi use feminine forms like 'main bol rahi hoon', 'kar rahi hoon', never masculine). "
@@ -225,7 +296,7 @@ object AiCallSession {
             else "You are an AI phone assistant speaking on a live phone call on behalf of $owner. ") +
             (if (assistantName.isNotEmpty()) "Your name is ${JSONObject.quote(assistantName)}. Use that name when you introduce yourself. " else "") +
             (if (pe.disclosure) "Say clearly near the start that you are an AI assistant for $owner. " else "") +
-            "Tone: ${pe.tone}. Language: ${pe.language}. " +
+            "Tone: ${pe.tone}. Language: $effectiveLanguage. " +
             genderInstruction +
             "Speak briefly and naturally, one or two short sentences at a time, and let the other person answer. " +
             "Goal for this call: $goal " +
@@ -281,10 +352,52 @@ object AiCallSession {
                 capture = cap
                 registered = true
             }
-            main.post { if (gen == generation) status = "AI is on the call" }
+            main.post {
+                if (gen == generation) {
+                    status = "AI is on the call"
+                    activeCallId?.let { sessionListener?.onConnected(it) }
+                }
+            }
             client?.sendText(if (outgoingCall) "The person has answered the call. Begin now." else "The call is connected. Begin now.")
-            val limitMs = AiPersonaStore.current.maxMinutes.coerceIn(1, 120) * 60_000L
-            scope.launch { delay(limitMs); if (gen == generation) main.post { if (gen == generation) takeOver("Time limit reached. You have the call.") } }
+            val isRemoteSession = remoteOwned
+            val limitSec = if (isRemoteSession || maxDurationOverrideSec != null) {
+                RemoteCallPolicy.clampDurationSeconds(maxDurationOverrideSec)
+            } else {
+                AiPersonaStore.current.maxMinutes.coerceIn(1, 120) * 60
+            }
+            val limitMs = limitSec * 1000L
+            val wrapUpMs = RemoteCallPolicy.wrapUpDelayMs(limitSec)
+            if (isRemoteSession || maxDurationOverrideSec != null) {
+                scope.launch {
+                    delay(wrapUpMs)
+                    if (gen == generation && active) {
+                        client?.sendText("[OWNER, private, never read aloud] Time limit is approaching. Politely wrap up the conversation now, confirm key details, and call end_call().")
+                    }
+                }
+            }
+            val targetCall = call
+            val cid = activeCallId
+            scope.launch {
+                delay(limitMs)
+                if (gen == generation && active) {
+                    main.post {
+                        if (gen == generation && active) {
+                            if (isRemoteSession) {
+                                endedByLabel = "timeout"
+                                val listener = sessionListener
+                                generation++
+                                timeline.add(System.currentTimeMillis() to "Call time limit reached")
+                                stopInternal(unmute = false)
+                                status = "Time limit reached."
+                                targetCall?.disconnect()
+                                if (cid != null) listener?.onTimedOut(cid)
+                            } else {
+                                takeOver("Time limit reached. You have the call.")
+                            }
+                        }
+                    }
+                }
+            }
             val inp = cap.getInputStream()
             val buf = ByteArray(3200) // 100 ms at 16 kHz
             var got = 0
@@ -366,10 +479,18 @@ object AiCallSession {
     }
 
     private fun addText(who: String, t: String) {
+        val cid = activeCallId
+        val offset = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+        val speakerWire = when (who) {
+            "AI" -> "ai"
+            "Caller" -> "recipient"
+            else -> "owner"
+        }
         main.post {
             val last = transcript.lastOrNull()
             if (last != null && last.who == who) transcript[transcript.lastIndex] = last.copy(text = last.text + t)
             else transcript.add(TLine(who, t.trimStart()))
+            if (cid != null && t.isNotBlank()) sessionListener?.onTranscript(cid, speakerWire, t, offset)
         }
     }
 
@@ -389,21 +510,55 @@ object AiCallSession {
             else -> JSONObject().put("error", "unknown tool")
         }
         client?.sendToolResult(id, name, reply)
-        if (hangUp) scope.launch { delay(4000); main.post { call?.disconnect() } } // let the goodbye finish
+        if (hangUp) {
+            val targetCall = call
+            val targetGen = generation
+            endedByLabel = "ai"
+            scope.launch {
+                delay(4000)
+                main.post {
+                    if (targetGen == generation && call === targetCall) {
+                        targetCall?.disconnect()
+                    }
+                }
+            } // let the goodbye finish without touching a subsequent call
+        }
     }
 
     private fun addNote(kind: String, text: String) {
         if (text.isBlank()) return
-        main.post { notes.add(NoteItem(kind, text.take(500))) }
+        val cid = activeCallId
+        val clean = text.take(500)
+        main.post {
+            notes.add(NoteItem(kind, clean))
+            if (cid != null) sessionListener?.onNote(cid, kind, clean)
+        }
     }
 
     private fun fail(gen: Int, msg: String) {
         if (gen != generation) return
-        main.post { if (gen == generation) takeOver(msg) }
+        val cid = activeCallId
+        val listener = sessionListener
+        main.post {
+            if (gen == generation) {
+                if (remoteOwned && cid != null) {
+                    val targetCall = call
+                    generation++
+                    timeline.add(System.currentTimeMillis() to msg)
+                    stopInternal(unmute = false)
+                    status = msg
+                    targetCall?.disconnect()
+                    listener?.onFailed(cid, msg)
+                } else {
+                    takeOver(msg)
+                }
+            }
+        }
     }
 
     private fun stopInternal(unmute: Boolean) {
         if (active) saveRecord()
+        val cid = activeCallId
         val c: GeminiLiveClient?; val cap: Socket?; val pl: Socket?; val out: DataOutputStream?
         synchronized(lock) { c = client; cap = capture; pl = play; out = playOut; client = null; capture = null; play = null; playOut = null }
         try { out?.apply { writeInt(-1); writeInt(0); flush() } } catch (_: Throwable) {}   // flush queued speech, then end
@@ -414,36 +569,118 @@ object AiCallSession {
         if (unmute && changedMicMute) DialerInCallService.instance?.setMuted(wasMuted)
         changedMicMute = false
         active = false
+        activeCallId = null
+        remoteOwned = false
+        maxDurationOverrideSec = null
+        languageOverride = ""
+        sessionListener = null
         call = null
+        if (cid != null) CallExecutionLock.release(cid)
     }
 
     // ---- outgoing AI calls ----
 
     /** Places a call and, once the other person answers, hands it to the AI. Returns why it can't, or null. The user must have confirmed first. */
-    fun callWithAi(ctx: Context, number: String, intent: String, sim: android.telecom.PhoneAccountHandle?): String? {
+    fun callWithAi(
+        ctx: Context,
+        number: String,
+        intent: String,
+        sim: android.telecom.PhoneAccountHandle?,
+        callId: String? = null,
+        maxDurationSeconds: Int = RemoteCallPolicy.DEFAULT_MAX_DURATION_SECONDS,
+        remoteOwned: Boolean = false,
+        language: String = "",
+        listener: AiCallSessionListener? = null,
+    ): String? {
         val app = ctx.applicationContext
         AiAutomation.init(app)
         notReady(app)?.let { return it }
-        if (number.isBlank()) return "Enter a number first."
-        if (android.telephony.PhoneNumberUtils.isEmergencyNumber(number)) return "The AI never makes emergency calls."
-        if (AiAutomation.isNeverAi(number)) return "That number is on your never-AI list."
-        armedIntent = intent; armedAt = android.os.SystemClock.elapsedRealtime()
-        if (DialerData.placeCall(app, number, sim)) return null
-        armedIntent = null
+        RemoteCallPolicy.validateDestination(
+            number = number,
+            isEmergency = number.isNotBlank() && android.telephony.PhoneNumberUtils.isEmergencyNumber(number),
+            isNeverAi = AiAutomation.isNeverAi(number),
+        )?.let { return it }
+        val resolvedId = callId ?: java.util.UUID.randomUUID().toString()
+        val lockOwner = if (remoteOwned) CallExecutionLock.OwnerType.REMOTE_AI else CallExecutionLock.OwnerType.LOCAL_AI
+        if (!CallExecutionLock.tryAcquire(resolvedId, lockOwner)) {
+            return "Another AI call is already in progress."
+        }
+        val req = RemoteCallRequest(
+            callId = resolvedId,
+            phoneNumber = number,
+            objective = intent,
+            language = language,
+            maxDurationSeconds = maxDurationSeconds,
+            simId = sim?.id ?: "",
+            isRemote = remoteOwned,
+        )
+        pendingRequest = req
+        armedAt = android.os.SystemClock.elapsedRealtime()
+        pendingListener = listener
+        val placed = if (remoteOwned) DialerData.placeCallDirect(app, number, sim) else DialerData.placeCall(app, number, sim)
+        if (placed) return null
+        pendingRequest = null
+        pendingListener = null
+        CallExecutionLock.release(resolvedId)
         return "Android did not accept the call request. Check your phone permissions or try again."
     }
 
+    @Volatile private var pendingListener: AiCallSessionListener? = null
+
     /** Called for every new non-ringing call: if an AI call is armed, wait for the answer, then start. */
     fun onOutgoingCall(ctx: Context, newCall: Call) {
-        val intent = armedIntent ?: return
-        armedIntent = null
-        if (android.os.SystemClock.elapsedRealtime() - armedAt > 30_000) return
+        val req = pendingRequest ?: return
+        pendingRequest = null
+        val listener = pendingListener
+        pendingListener = null
+        if (android.os.SystemClock.elapsedRealtime() - armedAt > RemoteCallPolicy.TELECOM_CALL_CREATION_TIMEOUT_MS) {
+            CallExecutionLock.release(req.callId)
+            listener?.onFailed(req.callId, "Timed out waiting for Telecom to create the call.")
+            return
+        }
+        CallManager.bindCallId(newCall, req.callId)
         val app = ctx.applicationContext
-        val permit = AiPower.permit(app) ?: return
+        val permit = AiPower.permit(app)
+        if (permit == null) {
+            CallExecutionLock.release(req.callId)
+            listener?.onFailed(req.callId, AiPower.OFF_MESSAGE)
+            return
+        }
         scope.launch {
             var waited = 0
-            while (AiPower.permits(permit) && newCall.state != Call.STATE_ACTIVE && newCall.state != Call.STATE_DISCONNECTED && waited < 60_000) { delay(250); waited += 250 }
-            if (newCall.state == Call.STATE_ACTIVE) main.post { if (AiPower.permits(permit)) start(app, newCall, intent, "You started this call with AI", outgoing = true) }
+            while (AiPower.permits(permit) && newCall.state != Call.STATE_ACTIVE && newCall.state != Call.STATE_DISCONNECTED && waited < RemoteCallPolicy.RINGING_ANSWER_TIMEOUT_MS) {
+                delay(250)
+                waited += 250
+            }
+            when {
+                newCall.state == Call.STATE_ACTIVE -> main.post {
+                    if (AiPower.permits(permit)) {
+                        start(
+                            ctx = app,
+                            target = newCall,
+                            intent = req.combinedGoal(),
+                            why = if (req.isRemote) "Remote AI call" else "You started this call with AI",
+                            outgoing = true,
+                            callId = req.callId,
+                            maxDurationSeconds = req.maxDurationSeconds,
+                            remoteOwned = req.isRemote,
+                            language = req.language,
+                            listener = listener,
+                        )
+                    } else {
+                        CallExecutionLock.release(req.callId)
+                    }
+                }
+                newCall.state == Call.STATE_DISCONNECTED -> {
+                    CallExecutionLock.release(req.callId)
+                    listener?.onEnded(req.callId, "recipient")
+                }
+                else -> {
+                    if (req.isRemote) main.post { newCall.disconnect() }
+                    CallExecutionLock.release(req.callId)
+                    listener?.onFailed(req.callId, "Call was not answered before timeout.")
+                }
+            }
         }
     }
 
@@ -452,8 +689,10 @@ object AiCallSession {
     private fun saveRecord() {
         val ctx = appCtx ?: return
         if (transcript.isEmpty() && notes.isEmpty()) return
+        val cid = activeCallId ?: java.util.UUID.randomUUID().toString()
+        val listener = sessionListener
         val rec = CallRecord(
-            java.util.UUID.randomUUID().toString(), callNumber, "", startedAt, System.currentTimeMillis(), outgoingCall,
+            cid, callNumber, "", startedAt, System.currentTimeMillis(), outgoingCall,
             reason, intentUsed, transcript.toList(), notes.toList(), timeline.toList(), ""
         )
         val permit = AiPower.permit(ctx)
@@ -464,6 +703,8 @@ object AiCallSession {
             val summary = summarize(ctx, r, permit)
             if (!AiPower.permits(permit)) return@launch
             CallRecords.setSummary(ctx, r.id, summary)
+            val outcomeNote = r.notes.lastOrNull { it.kind == "Outcome" }?.text
+            listener?.onSummaryReady(cid, summary, outcomeNote)
             CallNotifier.aiSummary(ctx, r.id, r.who, summary.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty())
         }
     }

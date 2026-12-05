@@ -233,12 +233,26 @@ object DialerData {
 
     private var lastPlacedAt = 0L
 
+    fun findSimById(ctx: Context, simId: String?): PhoneAccountHandle? {
+        if (simId.isNullOrBlank()) return null
+        return sims(ctx).firstOrNull { it.handle.id == simId }?.handle
+    }
+
     fun placeCall(ctx: Context, number: String, sim: PhoneAccountHandle? = null): Boolean {
         if (number.isBlank() || !ctx.has(Manifest.permission.CALL_PHONE)) return false
         // Debounce: a double tap must never place two calls.
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastPlacedAt < 1500) return false
         lastPlacedAt = now
+        return placeCallInternal(ctx, number, sim)
+    }
+
+    internal fun placeCallDirect(ctx: Context, number: String, sim: PhoneAccountHandle? = null): Boolean {
+        if (number.isBlank() || !ctx.has(Manifest.permission.CALL_PHONE)) return false
+        return placeCallInternal(ctx, number, sim)
+    }
+
+    private fun placeCallInternal(ctx: Context, number: String, sim: PhoneAccountHandle?): Boolean {
         val tm = ctx.getSystemService(TelecomManager::class.java)
         val resolvedSim = sim ?: resolveDefaultSim(ctx)
         val extras = android.os.Bundle()

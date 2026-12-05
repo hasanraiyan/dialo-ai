@@ -9,6 +9,8 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /** Callbacks from a live session. They arrive on OkHttp's thread, not the main thread. */
@@ -34,11 +36,15 @@ class GeminiLiveClient(
     private val tools: List<ToolDef>,
     private val cb: LiveCallbacks,
     private val voice: String = "",
+    private val setupTimeoutMs: Long = 15_000L,
 ) {
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+    private val timeoutExecutor = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var timeoutFuture: ScheduledFuture<*>? = null
     @Volatile private var ws: WebSocket? = null
     @Volatile private var closed = false
     @Volatile var ready = false; private set
+    @Volatile var sessionHandle: String? = null; private set
 
     fun connect() {
         if (closed) return
@@ -74,7 +80,16 @@ class GeminiLiveClient(
             }
         })
         ws = socket
-        if (closed) socket.cancel()
+        if (closed) {
+            socket.cancel()
+        } else if (setupTimeoutMs > 0L) {
+            timeoutFuture = timeoutExecutor.schedule({
+                if (!ready && !closed) {
+                    socket.cancel()
+                    finish("AI connection setup timed out.")
+                }
+            }, setupTimeoutMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun setup(): JSONObject {
@@ -95,7 +110,16 @@ class GeminiLiveClient(
     private fun handle(raw: String) {
         if (closed || !AiPower.enabled.value) return
         val o = try { JSONObject(raw) } catch (_: Exception) { return }
-        if (o.has("setupComplete")) { ready = true; cb.onReady(); return }
+        if (o.has("setupComplete")) {
+            timeoutFuture?.cancel(false)
+            timeoutFuture = null
+            ready = true
+            cb.onReady()
+            return
+        }
+        o.optJSONObject("sessionResumptionUpdate")?.optString("newHandle")?.takeIf { it.isNotBlank() }?.let {
+            sessionHandle = it
+        }
         o.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val f = arr.getJSONObject(i)
@@ -153,17 +177,24 @@ class GeminiLiveClient(
 
     fun close() {
         AiPower.release(this)
+        timeoutFuture?.cancel(false)
+        timeoutFuture = null
         ready = false
         closed = true
         try { ws?.close(1000, null) } catch (_: Throwable) {}
+        timeoutExecutor.shutdownNow()
         http.dispatcher.executorService.shutdown()
     }
 
     private fun finish(reason: String?) {
         AiPower.release(this)
+        timeoutFuture?.cancel(false)
+        timeoutFuture = null
         if (closed) return
         closed = true
         ready = false
+        timeoutExecutor.shutdownNow()
+        http.dispatcher.executorService.shutdown()
         cb.onClosed(reason)
     }
 }

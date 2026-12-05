@@ -49,7 +49,7 @@ class DialerInCallService : InCallService() {
         LabLog.add("call removed")
         CallManager.remove(call)
         if (AiRouter.pending?.call === call) AiRouter.cancel()
-        if (CallManager.calls().isEmpty()) AiCallSession.onCallEnded()
+        AiCallSession.onCallEnded(call)
     }
 
     override fun onCallAudioStateChanged(audioState: CallAudioState) {
