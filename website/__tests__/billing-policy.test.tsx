@@ -61,11 +61,4 @@ describe("live admin settings and usage", () => {
       body: { reason: "Toggle chat flag for demo", version: 3, flags: { chat: false, live: false } },
     });
   });
-
-  it("renders usage without spend caps or manual reconcile controls", async () => {
-    render(<LiveAdmin section="usage" />);
-    expect(await screen.findByText("req_1")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Reconcile" })).toBeNull();
-    expect(session.api.request.mock.calls.some(([url]) => String(url).startsWith("/admin/spend"))).toBe(false);
-  });
 });

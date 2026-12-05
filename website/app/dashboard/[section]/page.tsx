@@ -2,8 +2,7 @@ import { notFound } from "next/navigation";
 import { LiveUser } from "@/components/live/user";
 import { dashboardMode } from "../_preview";
 
-const sections = new Set(["credits", "models", "usage", "transactions", "conversations",
-  "sessions", "profile", "preferences", "account", "traces", "sign-in"]);
+const sections = new Set(["sessions", "profile", "account"]);
 
 export default async function DashboardSectionPage({ params }: PageProps<"/dashboard/[section]">) {
   const { section } = await params;

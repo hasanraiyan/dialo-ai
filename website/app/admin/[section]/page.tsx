@@ -5,10 +5,6 @@ import { dashboardMode } from "@/app/dashboard/_preview";
 
 const ADMIN_SECTIONS = new Set([
   "users",
-  "models",
-  "credits",
-  "usage",
-  "traces",
   "settings",
   "audit",
 ]);

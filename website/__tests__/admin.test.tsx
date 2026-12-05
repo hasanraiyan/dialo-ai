@@ -55,10 +55,6 @@ describe("admin overview and navigation", () => {
     expect(screen.getByText("Recent actions")).toBeVisible();
     for (const [label, href] of [
       ["Users", "/admin/users"],
-      ["Model roles", "/admin/models"],
-      ["Credits & reconciliation", "/admin/credits"],
-      ["Usage & spend", "/admin/usage"],
-      ["Traces", "/admin/traces"],
       ["Settings & flags", "/admin/settings"],
       ["Audit log", "/admin/audit"],
     ]) {
@@ -139,10 +135,6 @@ describe("credit, analytics and trace previews", () => {
     show(<AdminTraces />);
     await screen.findByText("trace_demo_01");
     expect(screen.getByText("req_demo_01")).toBeVisible();
-    const detailLinks = screen.getAllByRole("button", { name: "Inspect" });
-    expect(detailLinks).toHaveLength(5);
-    await user.click(detailLinks[0]);
-    expect(screen.getByRole("region", { name: "Trace waterfall" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("trace_demo_06")).toBeVisible();
     expect(screen.queryByRole("row", { name: /trace_demo_01/ })).not.toBeInTheDocument();

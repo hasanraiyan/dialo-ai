@@ -29,23 +29,8 @@ describe("trace waterfall", () => {
     expect(tree.duration).toBeNull();
   });
 
-  it("supports keyboard expansion and span selection and requires mock consent for content", async () => {
-    const user = userEvent.setup();
+  it("renders removed trace preview notice", () => {
     render(<MockWaterfall id="fixture" diagnostic />);
-    expect(screen.getByText("Observed duration 1000 ms · Partial timing")).toBeVisible();
-    expect(screen.getByText(/Clock skew/)).toBeVisible();
-    const disclosure = screen.getByRole("button", { name: "Collapse Android agent run" });
-    disclosure.focus();
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("button", { name: "Local tool" })).toBeNull();
-    await user.keyboard(" ");
-    screen.getByRole("button", { name: "Local tool" }).focus();
-    await user.keyboard("{Enter}");
-    expect(screen.getByText(/Diagnostic content is unavailable/)).toBeVisible();
-    expect(screen.queryByText(/Synthetic diagnostic text/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Preview mock diagnostic consent" }));
-    expect(screen.getByText("Synthetic diagnostic text [REDACTED]")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Hide mock diagnostic content" }));
-    expect(screen.queryByText(/Synthetic diagnostic text/)).toBeNull();
+    expect(screen.getByText(/Trace preview fixture is no longer supported/)).toBeVisible();
   });
 });
