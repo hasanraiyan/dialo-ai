@@ -10,6 +10,47 @@ Dialo replaces the system phone app (`ROLE_DIALER`) and integrates with Android'
 
 **Dialo Cloud is deprecated due to high response latency and has no planned release.** Android uses bring your own key (BYOK).
 
+## What you can do with Dialo
+
+Dialo can research a task in Chat, prepare a call you can approve, and bring the saved outcome back into Chat. It can also screen an incoming call or take over a call at your request. These example workflows use different combinations of Dialo’s web, phone, document, and calendar tools.
+
+### Everyday use
+
+| Use case | Example workflow |
+| --- | --- |
+| Find the best local offer | Ask Dialo to find stores near you that might carry a specific laptop charger. Review the numbers and approve calls to ask about the exact model, stock, price, and warranty. Compare the offers the stores confirm. |
+| Screen an unknown caller | Let Dialo ask who is calling and why. Take over if the call needs you, or review the saved notes afterward. |
+| Find a clinic appointment | Ask a clinic about available times, the consultation fee, and what to bring. Choose a slot and approve a calendar event after the clinic confirms it. |
+| Compare repair quotes | Find local repair shops and ask each about the same issue. Compare diagnostic fees, turnaround times, and warranties using the call outcomes. |
+| Check whether a pickup or repair is ready | Call a shop with a job reference and ask when the item will be ready and what time you can collect it. |
+| Check a rental listing | Ask about rent, deposit, availability, and viewing times. Save a confirmed viewing to your calendar. |
+| Catch up on missed calls | Review recent and missed calls in Chat. Use saved AI call notes to see which callers need a callback and why. |
+
+### Businesses serving consumers (B2C)
+
+| Use case | Example workflow |
+| --- | --- |
+| Handle calls while staff are busy | A salon, garage, or repair shop can have Dialo capture the reason for a call and flag requests that need a staff member. |
+| Capture appointment requests | Ask what service the customer needs and when they’re available. Pass the request to staff to confirm a slot. |
+| Follow up on an existing order | Call a customer about pickup, delivery timing, or a missing order detail. Review the saved outcome afterward. |
+| Triage a service complaint | Capture the order reference, what went wrong, and what the customer asks for. Staff decide whether to offer a refund or replacement. |
+| Qualify an inbound enquiry | An installer or home-services business can collect the location, scope, and preferred date before preparing a quote. |
+
+### Businesses working with other businesses (B2B)
+
+| Use case | Example workflow |
+| --- | --- |
+| Handle a credit-extension request | Capture the invoice, amount, requested date, and reason. Flag the decision for the owner and help schedule a follow-up. |
+| Compare supplier quotes | Ask vendors about the same specification, minimum order, lead time, and delivery charges. Compare their answers in Chat. |
+| Chase a dispatch update | Call a supplier or transporter with a purchase order reference and ask for the dispatch date, tracking number, or revised ETA. |
+| Verify a substitution | Ask what is in stock, record the proposed replacement and price difference, and flag the request for the buyer’s decision. |
+| Check a term before a call | Search an uploaded agreement or quotation for the relevant passage, then use the wording to prepare a call with the supplier. |
+| Find a previous commitment | Search saved calls for the conversation where a supplier or customer gave a date or agreed to send a revised quote. |
+
+An authorized external assistant can also use [Dialo’s MCP server](https://api.dialo.hasanraiyan.me/mcp) to request or schedule a supplier callback. The connected phone applies its call approval policy, and the assistant can retrieve the outcome for review. See [Remote Telephony MCP Server](#remote-telephony-mcp-server-oauth-21--websocket-proxy) for the available tools.
+
+---
+
 ## Track 1 Use Case: Agentic Businesses in India
 
 Dialo helps an Indian wholesaler handle credit-extension requests that arrive by phone. In the demo, a kirana retailer calls in Hinglish to request more time to pay an invoice. Dialo captures the invoice, amount and requested date, then flags the request for the owner’s decision. The owner can use Dialo Chat to review the call and approve a calendar follow-up.
