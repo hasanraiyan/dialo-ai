@@ -93,6 +93,16 @@ async def oauth_authorize_page(
     auth_settings = getattr(request.app.state.settings, "auth", None)
     browser_origins = getattr(auth_settings, "browser_origins", ()) if auth_settings else ()
     if browser_origins:
+        req_host = request.headers.get("x-forwarded-host", request.url.netloc).lower()
+        is_local_req = "localhost" in req_host or "127.0.0.1" in req_host
+        selected_origin = (
+            browser_origins[0]
+            if is_local_req
+            else next(
+                (o for o in browser_origins if "localhost" not in o and "127.0.0.1" not in o),
+                browser_origins[0],
+            )
+        )
         params: dict[str, str] = {
             "client_id": client_id,
             "client_name": client.client_name,
@@ -105,7 +115,7 @@ async def oauth_authorize_page(
             params["state"] = state
         if resource:
             params["resource"] = resource
-        target = f"{browser_origins[0].rstrip('/')}/oauth/authorize?{urlencode(params)}"
+        target = f"{selected_origin.rstrip('/')}/oauth/authorize?{urlencode(params)}"
         return RedirectResponse(url=target, status_code=302)
 
     safe_name = escape(client.client_name)
