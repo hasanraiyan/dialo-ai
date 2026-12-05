@@ -42,3 +42,6 @@ Export the Voice API contract from the backend directory for client generation.
 python -m app.developer.openapi > voice-openapi.json
 npx --yes openapi-typescript@7.10.1 voice-openapi.json -o voice-types.ts
 ```
+
+The [JavaScript and TypeScript SDK](../../sdk/typescript/README.md) uses this
+contract for request and response types.
