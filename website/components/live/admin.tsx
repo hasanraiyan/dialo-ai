@@ -11,7 +11,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { credits, queryString } from "@/lib/live-api";
-import { BillingPolicy } from "./billing-policy";
 import { Data, Fields, Heading, RecordTable, Records, date, metrics } from "./data";
 import { Operation } from "./operation";
 import { useSession } from "./session";
@@ -40,16 +39,13 @@ interface Ledger {
 interface Usage {
   id: string; user_id: string | null; model_id: string; provider_id: string; state: string; capability: string;
   price_id: string; usage: Record<string, number> | null; actual_cost: string | null;
-  charged: string | null; overrun: string | null; created_at: string;
+  charged: string | null; created_at: string;
 }
-interface Spend { scope: string; cap_usd: string; spent_usd: string; reserved_usd: string }
 interface Audit {
   id: string; actor_id: string; request_id: string; action: string; target: string; reason: string; created_at: string;
 }
 interface Flags { version: number; flags: Record<string, boolean> }
 
-const units = ["input_token", "output_token", "audio_input_token", "audio_output_token", "audio_input_second",
-  "audio_output_second", "image", "image_input_token", "image_output_token"];
 const capabilityLabels: Record<string, string> = {
   chat: "Text chat", chat_streaming: "Streaming chat", chat_tools: "Tool calling", chat_image_input: "Chat image input",
   chat_structured_output: "Structured chat output", live: "Live voice", live_audio_input: "Live audio input",
@@ -65,13 +61,6 @@ const segment = encodeURIComponent;
 const panelClass = "min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5";
 
 function label(name: string) { return name.replaceAll("_", " "); }
-
-function integer(value: string, minimum: number) {
-  if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < minimum) {
-    throw new TypeError(`Enter a whole number of at least ${minimum}.`);
-  }
-  return Number(value);
-}
 
 function exactMicrocredits(value: string, allowDeduction: boolean) {
   const minimum = allowDeduction ? -BigInt("9000000000000000000") : BigInt(0);
@@ -101,16 +90,6 @@ function EditorField({ name, value, change, choices, type }: {
       {choices.map((choice) => <NativeSelectOption key={choice}>{choice}</NativeSelectOption>)}
     </NativeSelect> : <Input {...props} value={value} type={type ?? "text"} onChange={(event) => change(event.target.value)} />}
   </FormField>;
-}
-
-function EditFields({ values, change, choices = {}, types = {} }: {
-  values: Record<string, string>; change: (key: string, value: string) => void;
-  choices?: Record<string, string[]>; types?: Record<string, string>;
-}) {
-  return <div className="grid gap-3 sm:grid-cols-2">
-    {Object.entries(values).map(([key, value]) => <EditorField key={key} name={key} value={value}
-      change={(next) => change(key, next)} choices={choices[key]} type={types[key]} />)}
-  </div>;
 }
 
 function mutationNotice(reload: () => void, setNotice: (value: string) => void) {
@@ -244,49 +223,22 @@ function LedgerPanel({ owner, revision, reload }: { owner: string; revision: num
   </>;
 }
 
-function SpendTable({ revision }: { revision: number }) {
-  return <Records<Spend> path="/admin/spend" revision={revision} rowKey={(item) => item.scope}
-    columns={["Scope", "Cap (USD)", "Spent (USD)", "Reserved (USD)"]}
-    row={(item) => [item.scope, item.cap_usd, item.spent_usd, item.reserved_usd]} />;
-}
-
-function AdminUsage({ revision, reload }: { revision: number; reload: () => void }) {
+function AdminUsage({ revision }: { revision: number }) {
   const [filters, setFilters] = useState("");
-  const [request, setRequest] = useState<Usage>();
   return <>
-    <SpendTable revision={revision} />
     <Search fields={["request_id", "user_id", "provider_id", "model_id", "status"]}
-      submit={(values) => { setFilters(queryString(values)); setRequest(undefined); }} />
+      submit={(values) => setFilters(queryString(values))} />
     <Records<Usage> path={"/admin/usage" + filters} revision={revision} rowKey={(item) => item.id}
-      columns={["Request", "Account", "Model / provider", "State", "Verified usage", "Provider cost (USD)", "Charged credits", "Time", "Action"]}
+      columns={["Request", "Account", "Model / provider", "State", "Verified usage", "Provider cost (USD)", "Charged credits", "Time"]}
       row={(item) => [item.id, item.user_id, `${item.model_id} / ${item.provider_id}`, item.state, metrics(item.usage),
-        item.actual_cost ?? "Unavailable", item.charged === null ? "Unavailable" : credits(item.charged), date(item.created_at),
-        <Button key="reconcile" variant="outline" disabled={!item.user_id} onClick={() => setRequest(item)}>Reconcile</Button>]} />
-    {request && <Reconcile key={request.id} request={request} saved={() => { setRequest(undefined); reload(); }} />}
+        item.actual_cost ?? "Unavailable", item.charged === null ? "Unavailable" : credits(item.charged), date(item.created_at)]} />
   </>;
-}
-
-function Reconcile({ request, saved }: { request: Usage; saved: () => void }) {
-  const { api } = useSession();
-  const [values, setValues] = useState(Object.fromEntries(units.map((unit) => [unit, String(request.usage?.[unit] ?? "")])));
-  return <section className={panelClass}>
-    <Fields values={{ Request: request.id, Capability: request.capability, "Pinned price": request.price_id, "Overrun (USD)": request.overrun }} />
-    <EditFields values={values} change={(key, value) => setValues({ ...values, [key]: value })} />
-    <Operation reason label="Reconcile usage" description="Submit the complete verified cumulative usage for this request using its pinned pricing."
-      run={async (reason) => {
-        const usage = Object.fromEntries(Object.entries(values).filter(([, value]) => value).map(([key, value]) => [key, integer(value, 0)]));
-        if (!Object.keys(usage).length) throw new TypeError("Enter the verified usage units.");
-        await api.request("/admin/usage/" + segment(request.id) + "/reconcile", { method: "POST", body: { reason, usage } });
-        saved();
-      }} />
-  </section>;
 }
 
 function SettingsPanel({ revision, reload }: { revision: number; reload: () => void }) {
   const { profile } = useSession();
   if (profile.role !== "super_admin") return <DisabledState title="Settings and feature flags" reason="Settings and feature flags require Super Admin access." />;
   return <>
-    <BillingPolicy onSaved={reload} />
     <Data<Flags> path="/admin/flags" revision={revision}>{(data) =>
       <FlagEditor key={data.version + ":" + revision} data={data} reload={reload} />}</Data>
     <Button variant="outline" onClick={reload}>Reload current flags</Button>
@@ -332,7 +284,6 @@ function Overview({ revision }: { revision: number }) {
         Database: data.database_ready ? "Ready" : "Unavailable",
       }} />}
     </Data>
-    <SpendTable revision={revision} />
     <h2 className="font-semibold">Recent audit events</h2>
     <Data<Audit[]> path="/admin/audit?limit=5" revision={revision}>{(items) => <RecordTable items={items} rowKey={(item) => item.id}
       columns={["Action", "Actor", "Reason", "Time"]} row={(item) => [item.action, item.actor_id, item.reason, date(item.created_at)]} />}</Data>
@@ -354,8 +305,8 @@ export function LiveAdmin({ section }: { section: string }) {
       content: <Models revision={revision} />,
     },
     credits: { title: "Credits and reconciliation", content: <CreditsPanel {...{ revision, reload }} /> },
-    usage: { title: "Usage and spend", content: <AdminUsage {...{ revision, reload }} /> },
-    settings: { title: "Settings and flags", content: <SettingsPanel revision={revision} reload={refresh} /> },
+    usage: { title: "Usage", content: <AdminUsage revision={revision} /> },
+    settings: { title: "Feature flags", content: <SettingsPanel revision={revision} reload={refresh} /> },
     audit: { title: "Audit log", content: <AuditLog revision={revision} /> },
   };
   const { title, description, content } = sections[section] ?? sections.overview;

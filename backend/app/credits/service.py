@@ -140,7 +140,7 @@ class Credits:
         for budget in await lock_budgets(db, item.provider_id, config):
             with localcontext() as context:
                 context.prec = 50
-                if budget.cap <= 0 or budget.spent + budget.reserved > budget.cap:
+                if budget.cap > 0 and budget.spent + budget.reserved > budget.cap:
                     raise CreditError("spending_cap")
         return deadline
 
@@ -272,7 +272,7 @@ class Credits:
         with localcontext() as context:
             context.prec = 50
             for budget in budgets:
-                if budget.cap <= 0 or budget.spent + budget.reserved + cost > budget.cap:
+                if budget.cap > 0 and budget.spent + budget.reserved + cost > budget.cap:
                     raise CreditError("spending_cap")
                 budget.reserved += cost
         allocations = await allocate(db, wallet, credits)

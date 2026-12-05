@@ -19,11 +19,10 @@ from app.auth.types import AccountStatus, Role
 from app.catalogue.schemas import (
     Capability,
     Input,
-    UsageUnit,
 )
 from app.control.policy import Flags, Policy, Settings, StarterSettings
 from app.core.models import ProviderType, RoleId
-from app.credits.config import MAX_SUBUNITS, MAX_UNITS
+from app.credits.config import MAX_SUBUNITS
 
 
 class Reason(Input):
@@ -77,16 +76,6 @@ ExactMicrocreditInput = Annotated[
 class Adjustment(Reason):
     amount_microcredits: Annotated[ExactMicrocreditInput, Field(ge=-MAX_SUBUNITS, le=MAX_SUBUNITS)]
     expires_at: datetime | None = None
-
-
-class Reconciliation(Reason):
-    usage: dict[UsageUnit, Annotated[StrictInt, Field(ge=0, le=MAX_UNITS)]] = Field(
-        min_length=1, max_length=len(UsageUnit)
-    )
-
-
-class Settlement(BaseModel):
-    charged_microcredits: Microcredits
 
 
 class UsageView(BaseModel):
@@ -179,13 +168,6 @@ class AuditView(BaseModel):
     target: str
     reason: str
     change: dict[str, object]
-
-
-class SpendView(BaseModel):
-    scope: str
-    cap_usd: Decimal
-    spent_usd: Decimal
-    reserved_usd: Decimal
 
 
 class Overview(BaseModel):

@@ -26,12 +26,9 @@ from app.control.schemas import (
     LedgerView,
     Overview,
     Reason,
-    Reconciliation,
     RoleChange,
     RoleModelView,
     SettingsWrite,
-    Settlement,
-    SpendView,
     StarterView,
     StatusChange,
     UsageView,
@@ -40,8 +37,7 @@ from app.control.schemas import (
 from app.core.config import Settings
 from app.core.errors import ErrorEnvelope
 from app.core.models import MODEL_ROLES, ROLE_BY_ID, ModelRoleConfig
-from app.credits.models import Budget, CreditTransaction, Reservation, Wallet
-from app.credits.service import Credits
+from app.credits.models import CreditTransaction, Reservation, Wallet
 from app.credits.wallet import CreditError, adjust, configure_starter
 from app.observability.models import Conversation, TraceSpan
 from app.observability.schemas import TraceFilters, TraceSummary, TraceView
@@ -144,29 +140,6 @@ async def overview(actor: Operator, db: Db) -> Overview:
         credit_net_24h_microcredits=net or 0,
         database_ready=True,
     )
-
-
-@router.get("/spend")
-async def spend(
-    actor: Operator,
-    db: Db,
-    limit: Size = 50,
-    offset: Offset = 0,
-) -> list[SpendView]:
-    policy = await current_policy(db)
-    caps = policy.settings.provider_caps_usd
-    rows = await db.scalars(select(Budget).order_by(Budget.scope).offset(offset).limit(limit))
-    return [
-        SpendView(
-            scope=row.scope,
-            cap_usd=policy.settings.global_cap_usd
-            if row.scope == "global"
-            else caps.get(row.scope.removeprefix("provider:"), Decimal(0)),
-            spent_usd=row.spent,
-            reserved_usd=row.reserved,
-        )
-        for row in rows
-    ]
 
 
 @router.get("/users")
@@ -379,42 +352,6 @@ async def usage(
             query = query.where(column == value)
     rows = await db.scalars(query.order_by(Reservation.id.desc()).offset(offset).limit(limit))
     return [UsageView.model_validate(row, from_attributes=True) for row in rows]
-
-
-@router.post("/usage/{request_id}/reconcile")
-async def reconcile(
-    request_id: UUID,
-    body: Reconciliation,
-    request: Request,
-    actor: Operator,
-    db: Db,
-) -> Settlement:
-    item = await db.get(Reservation, request_id)
-    if item is None or item.user_id is None:
-        raise HTTPException(404)
-    owner_id = item.user_id
-    # The credit service owns the settlement transaction.
-    db.expunge(actor.user)
-    db.expunge(actor.session)
-    await db.rollback()
-    credits: Credits = request.app.state.credits
-    try:
-        amount = await credits.settle(
-            owner_id,
-            request_id,
-            body.usage,
-            actor=actor,
-            reason=redact(body.reason),
-            audit_request_id=UUID(request.state.request_id),
-        )
-    except PermissionError:
-        raise HTTPException(403) from None
-    except CreditError as error:
-        status = 422 if str(error) in {"invalid_usage_units", "incomplete_usage"} else 409
-        raise HTTPException(status, detail=str(error)) from None
-    if amount is None:
-        raise HTTPException(409)
-    return Settlement(charged_microcredits=amount)
 
 
 @router.get(
