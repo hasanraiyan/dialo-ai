@@ -2,8 +2,23 @@ import createClient from "openapi-fetch";
 import type { components, paths } from "./schema.js";
 
 export type { components, paths } from "./schema.js";
+export {
+  DialoMediaStream,
+  MEDIA_FRAME_BYTES,
+  MEDIA_FRAME_DURATION_MS,
+  MEDIA_SAMPLE_RATE,
+  encodeMediaFrames,
+  parseMediaEvent,
+  pcmFromWav,
+  type EncodeMediaOptions,
+  type MediaErrorCode,
+  type MediaSocketLike,
+  type MediaStopReason,
+  type ParsedMediaEvent,
+} from "./media.js";
 export type Call = components["schemas"]["PublicCall"];
 export type CallInput = components["schemas"]["CallInput"];
+export type PlayInput = components["schemas"]["PlayInput"];
 export type CallPage = components["schemas"]["CallPage"];
 export type CallEvent = components["schemas"]["PublicEvent"];
 export type Device = components["schemas"]["DeviceSummaryOut"];
@@ -217,6 +232,12 @@ export class Dialo {
     hangup: async (id: string, options: RequestOptions = {}) =>
       result(await this.client.POST("/api/v1/calls/{call_id}/hangup", {
         ...options, params: { path: { call_id: id } },
+      })),
+    play: async (id: string, input: PlayInput, options: RequestOptions = {}) =>
+      result(await this.client.POST("/api/v1/calls/{call_id}/play", {
+        ...options,
+        params: { path: { call_id: id } },
+        body: input,
       })),
     wait: async (id: string, options: WaitOptions = {}): Promise<Call> => {
       const timeout = AbortSignal.timeout(duration(options.timeoutMs ?? 300_000, "timeoutMs"));

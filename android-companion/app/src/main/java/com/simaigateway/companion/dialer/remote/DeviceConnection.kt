@@ -434,6 +434,13 @@ object DeviceConnection {
                     dispatcher.cancel(callId, reason)?.let { pushCallSnapshot(app, it) }
                 }
             }
+            "play_audio" -> {
+                val callId = o.optString("call_id")
+                val url = o.optString("url")
+                if (callId.isNotBlank() && url.startsWith("https://")) {
+                    NativeRemoteCall.playAudioUrl(callId, url)
+                }
+            }
             "search_call_history" -> {
                 val requestId = o.optString("request_id")
                 val query = o.optString("query", "").trim()

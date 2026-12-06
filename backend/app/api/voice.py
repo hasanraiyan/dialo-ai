@@ -22,7 +22,7 @@ from app.gateway.service import (
     list_user_devices,
     to_call_job_status,
 )
-from app.media.endpoint import resolve_destination
+from app.media.endpoint import resolve_destination, resolve_public_endpoint
 from app.telephony.service import IdempotencyConflict, cancel_call, create_call
 
 router = APIRouter(
@@ -120,6 +120,12 @@ class MediaInput(BaseModel):
     direction: Literal["bidirectional"] = "bidirectional"
     encoding: Literal["pcm_s16le"] = "pcm_s16le"
     sample_rate: Literal[16000] = 16000
+
+
+class PlayInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
 
 
 class CallInput(BaseModel):
@@ -349,3 +355,28 @@ async def hangup(call_id: UUID, principal: VoicePrincipal, db: Db, hub: Hub) -> 
     return await control_call(
         db, hub, principal, call_id, frozenset({"dialing", "ringing", "in_progress"})
     )
+
+
+@router.post("/calls/{call_id}/play", status_code=202)
+async def play_call_audio(
+    call_id: UUID, payload: PlayInput, principal: VoicePrincipal, db: Db, hub: Hub
+) -> PublicCall:
+    require_scope(principal, "calls:control")
+    job = await voice_job(db, principal, call_id)
+    if job.status not in {"dialing", "ringing", "in_progress"}:
+        raise HTTPException(409, "Audio can only be played into an active call")
+    device = await db.get(Device, job.device_id)
+    if device is None or not device.audio_helper_ready:
+        raise HTTPException(409, "The device audio helper is not ready")
+    try:
+        await resolve_public_endpoint(payload.url, scheme="https")
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    sent = await hub.send_command(
+        job.device_id,
+        {"type": "play_audio", "call_id": str(job.call_id), "url": payload.url},
+        require_native=True,
+    )
+    if not sent:
+        raise HTTPException(409, "The device is not connected")
+    return show_call(job)

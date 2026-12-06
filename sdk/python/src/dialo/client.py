@@ -342,6 +342,13 @@ class _Calls:
             self._client._request(_Request("POST", _path("calls", call_id, "/hangup")))
         )
 
+    def play(self, call_id: str, *, url: str) -> Call:
+        return Call.model_validate(
+            self._client._request(
+                _Request("POST", _path("calls", call_id, "/play"), body={"url": url})
+            )
+        )
+
     def create(self, to: str, device_id: str, **options: Unpack[CreateOptions]) -> Call:
         return Call.model_validate(
             self._client._request(_create(to, device_id, **options))
@@ -438,6 +445,13 @@ class _AsyncCalls:
         return Call.model_validate(
             await self._client._request(
                 _Request("POST", _path("calls", call_id, "/hangup"))
+            )
+        )
+
+    async def play(self, call_id: str, *, url: str) -> Call:
+        return Call.model_validate(
+            await self._client._request(
+                _Request("POST", _path("calls", call_id, "/play"), body={"url": url})
             )
         )
 

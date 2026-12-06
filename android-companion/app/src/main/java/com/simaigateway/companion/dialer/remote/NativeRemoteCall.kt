@@ -11,8 +11,11 @@ import android.telecom.Call
 import android.telecom.DisconnectCause
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
+import com.simaigateway.companion.dialer.media.CellularAudioBridge
 import com.simaigateway.companion.dialer.media.MediaTransport
 import java.util.UUID
+import kotlin.concurrent.thread
+import okhttp3.Request
 
 /** Binds native and external-media remote requests to Telecom calls using outgoing call extras. */
 internal object NativeRemoteCall {
@@ -80,6 +83,39 @@ internal object NativeRemoteCall {
             }
         }
         return true
+    }
+
+    fun playAudioUrl(callId: String, url: String) {
+        thread(name = "DialoPlayAudio", isDaemon = true) {
+            val active = session?.takeIf {
+                it.request.callId == callId && !it.cancelled && it.call?.state == Call.STATE_ACTIVE
+            } ?: return@thread
+            runCatching {
+                val req = Request.Builder().url(url).build()
+                DeviceConnection.mediaSocketClient().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val bytes = resp.body?.bytes() ?: return@use
+                    val pcmOffset = if (bytes.size >= 44 &&
+                        bytes[0] == 'R'.code.toByte() &&
+                        bytes[1] == 'I'.code.toByte() &&
+                        bytes[2] == 'F'.code.toByte() &&
+                        bytes[3] == 'F'.code.toByte()
+                    ) 44 else 0
+                    val bridge = CellularAudioBridge.open(MediaRecorder.AudioSource.VOICE_DOWNLINK)
+                    bridge.use { audio ->
+                        var offset = pcmOffset
+                        while (offset < bytes.size && session === active && !active.cancelled) {
+                            val frame = ByteArray(CellularAudioBridge.FRAME_BYTES)
+                            val copyLen = minOf(CellularAudioBridge.FRAME_BYTES, bytes.size - offset)
+                            System.arraycopy(bytes, offset, frame, 0, copyLen)
+                            audio.play(frame)
+                            offset += copyLen
+                            Thread.sleep(CellularAudioBridge.FRAME_DURATION_MS.toLong())
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun onCallAdded(call: Call): Boolean {
