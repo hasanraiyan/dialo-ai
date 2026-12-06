@@ -55,7 +55,7 @@ async def tool_get_device_status(
     if status is None:
         raise ValueError("Device not found.")
     result = status.model_dump(mode="json")
-    result["supports_native_calls"] = hub is not None and hub.supports_native_calls(dev.id)
+    result["supports_native_calls"] = hub is not None and await hub.native_available(dev.id, db)
     return result
 
 

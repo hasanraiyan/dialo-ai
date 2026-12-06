@@ -325,7 +325,7 @@ object DeviceConnection {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleGatewayMessage(app, dispatcher, text)
+                if (activeWs === webSocket) handleGatewayMessage(app, dispatcher, text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

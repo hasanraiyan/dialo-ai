@@ -164,7 +164,7 @@ async def create_call(
     dev, default_sim_id = await resolve_device(db, user_id, device_id)
     resolved_sim = sim_id or default_sim_id
     if mode == "native":
-        if not hub.supports_native_calls(dev.id):
+        if not await hub.native_available(dev.id, db):
             raise ValueError("An Android device connected with native call support is required.")
         if not dev.default_dialer or not dev.remote_calling_enabled:
             raise ValueError("The device must be the default dialer with remote calling enabled.")
@@ -242,7 +242,7 @@ async def create_call(
         return existing
     await db.commit()
 
-    if initial_status in {"accepted", "awaiting_approval"} and hub.is_connected(dev.id):
+    if initial_status in {"accepted", "awaiting_approval"}:
         await hub.send_command(
             dev.id,
             call_command(job, requires_approval=require_call_approval),

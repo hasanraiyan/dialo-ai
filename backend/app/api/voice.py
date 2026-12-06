@@ -100,7 +100,7 @@ async def device_capabilities(
 ) -> DeviceCapabilities:
     status = await device_status(device_id, principal, db, None)
     return DeviceCapabilities(
-        **status.model_dump(), supports_native_calls=hub.supports_native_calls(device_id)
+        **status.model_dump(), supports_native_calls=await hub.native_available(device_id, db)
     )
 
 

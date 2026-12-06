@@ -14,6 +14,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.identifiers import new_uuid7
@@ -182,3 +183,27 @@ class CallAuditLog(Base):
     action: Mapped[str] = mapped_column(String(64))
     detail_json: Mapped[str] = mapped_column(Text, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DeviceSocketLease(Base):
+    __tablename__ = "device_socket_leases"
+
+    device_id: Mapped[UUID] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True
+    )
+    lease_id: Mapped[UUID] = mapped_column(Uuid, unique=True)
+    owner_id: Mapped[UUID] = mapped_column(Uuid)
+    native_calls: Mapped[bool] = mapped_column(Boolean)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DeviceSocketCommand(Base):
+    __tablename__ = "device_socket_commands"
+    __table_args__ = (Index("ix_device_socket_commands_owner_id_id", "owner_id", "id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    device_id: Mapped[UUID] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
+    lease_id: Mapped[UUID] = mapped_column(Uuid)
+    owner_id: Mapped[UUID] = mapped_column(Uuid)
+    message: Mapped[dict[str, object]] = mapped_column(JSONB)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

@@ -11,6 +11,7 @@ from app.core.identifiers import new_uuid7
 from app.db.session import Database
 from app.gateway.commands import call_command
 from app.gateway.models import CallAuditLog, CallJob, CallResult, Device
+from app.gateway.routing import reap_expired_routes
 from app.gateway.service import DeviceConnectionHub
 
 _logger = logging.getLogger(__name__)
@@ -143,11 +144,12 @@ async def run_scheduler_tick(
 
     # Push newly due jobs to online WebSocket devices after commit
     for job, device in to_push:
-        if hub.is_connected(device.id):
-            await hub.send_command(
-                device.id, call_command(job), require_native=job.mode == "native"
-            )
+        await hub.send_command(
+            device.id, call_command(job), require_native=job.mode == "native"
+        )
 
+    await reap_expired_routes(db, ts)
+    await db.commit()
     return stats
 
 

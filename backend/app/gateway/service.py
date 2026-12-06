@@ -102,7 +102,26 @@ class DeviceConnectionHub:
         ws = self._connections.get(device_id)
         return ws is not None and ws in self._native_connections
 
+    async def native_available(self, device_id: UUID, db: AsyncSession | None = None) -> bool:
+        return self.supports_native_calls(device_id)
+
+    async def owns_socket(
+        self, device_id: UUID, ws: WebSocket, db: AsyncSession, *, renew: bool = False
+    ) -> bool:
+        return self._connections.get(device_id) is ws
+
+    async def disconnect_socket(self, device_id: UUID, ws: WebSocket, db: AsyncSession) -> None:
+        active = self._connections.get(device_id) is ws
+        self.unregister(device_id, ws)
+        if active:
+            await set_device_offline(db, device_id)
+
     async def send_command(
+        self, device_id: UUID, message: dict[str, object], *, require_native: bool = False
+    ) -> bool:
+        return await self._send_local(device_id, message, require_native=require_native)
+
+    async def _send_local(
         self, device_id: UUID, message: dict[str, object], *, require_native: bool = False
     ) -> bool:
         ws = self._connections.get(device_id)
@@ -143,7 +162,7 @@ class DeviceConnectionHub:
         bucket = self._pending_requests.setdefault(device_id, {})
         bucket[request_id] = fut
         try:
-            sent = await self.send_command(device_id, {**message, "request_id": request_id})
+            sent = await self._send_local(device_id, {**message, "request_id": request_id})
             if not sent:
                 return None
             return await asyncio.wait_for(fut, timeout=timeout_seconds)

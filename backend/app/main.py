@@ -30,8 +30,8 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
 from app.db.session import Database
+from app.gateway.routing import PostgresDeviceConnectionHub
 from app.gateway.scheduler import scheduler_loop
-from app.gateway.service import DeviceConnectionHub
 from app.mcp_server.server import create_mcp_server
 
 _logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def create_app(
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
 
-    hub = DeviceConnectionHub()
+    hub = PostgresDeviceConnectionHub(lambda: cast(Database, app.state.database))
     issuer_url = config.auth.jwt_issuer if config.auth is not None else "https://api.dialo.local"
     mcp_server = create_mcp_server(
         get_database=lambda: cast(Database, app.state.database),
@@ -75,6 +75,7 @@ def create_app(
             raise
         app.state.database = database
         app.state.auth = None
+        delivery_task = asyncio.create_task(hub.run())
         scheduler_task: asyncio.Task[None] | None = None
         if config.environment != "test":
             scheduler_task = asyncio.create_task(
@@ -113,6 +114,9 @@ def create_app(
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await scheduler_task
+            delivery_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await delivery_task
             await database.close()
 
     app = FastAPI(
