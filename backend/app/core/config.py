@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     host: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # noqa: S104 - container bind option
     port: int = Field(default=8080, ge=1, le=65535, validation_alias="PORT")
     auth: AuthSettings | None = None
+    webhook_signing_key: SecretStr | None = Field(default=None, min_length=32)
 
     @field_validator("database_url")
     @classmethod

@@ -30,22 +30,26 @@ def _public_ip(address: str) -> bool:
             or any(ip in network for network in _NAT64_PREFIXES)
         ):
             return False
-    return ip.is_global and not ip.is_multicast
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local)
 
 
 async def resolve_destination(url: str) -> Destination:
+    return await resolve_public_endpoint(url, scheme="wss")
+
+
+async def resolve_public_endpoint(url: str, *, scheme: str) -> Destination:
     if len(url) > 2048 or any(ord(char) <= 32 or char == "\\" for char in url):
         raise ValueError("Invalid media endpoint URL")
     parsed = urlsplit(url)
     if (
-        parsed.scheme != "wss"
+        parsed.scheme != scheme
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment
         or parsed.port not in (None, 443)
     ):
-        raise ValueError("Media endpoints must use WSS on port 443")
+        raise ValueError(f"Endpoints must use {scheme.upper()} on port 443")
     async with asyncio.timeout(3):
         answers = await asyncio.get_running_loop().getaddrinfo(
             parsed.hostname, 443, type=socket.SOCK_STREAM

@@ -500,3 +500,94 @@ async def test_developer_key_voice_api(services, google):
     assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 200
     assert (await client.delete(grant, headers=owner)).status_code == 204
     assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sandbox_and_transactional_webhook_delivery(services, google, monkeypatch):
+    from hmac import compare_digest, digest as hmac_digest
+    from json import loads
+
+    from pydantic import SecretStr
+
+    from app.api import webhooks as webhook_api
+    from app.core.identifiers import new_uuid7
+    from app.gateway.models import CallJob, Device
+    from app.webhooks import delivery as worker
+    from app.webhooks.models import WebhookDelivery
+
+    client, _, database, _ = services
+    master = SecretStr("x" * 48)
+    monkeypatch.setattr(webhook_api, "_master", lambda request: master)
+
+    async def public_destination(url, **options):
+        return None
+
+    monkeypatch.setattr(webhook_api, "resolve_public_endpoint", public_destination)
+    user = bearer(await sign_in(client, google, "webhook-owner"))
+    outsider = bearer(await sign_in(client, google, "webhook-outsider"))
+    project = await client.post("/api/v1/projects", json={"name": "Webhooks"}, headers=user)
+    assert project.status_code == 201
+    project_id = UUID(project.json()["id"])
+    prefix = f"/api/v1/projects/{project_id}"
+    device = await client.post(
+        "/api/v1/gateway/devices/register", json={"name": "Android"}, headers=user
+    )
+    device_id = UUID(device.json()["device_id"])
+
+    assert (await client.post(f"{prefix}/sandbox/calls", json={}, headers=outsider)).status_code == 404
+    sandbox = await client.post(
+        f"{prefix}/sandbox/calls", json={"scenario": "busy"}, headers=user
+    )
+    assert sandbox.status_code == 201 and sandbox.json()["simulated"] is True
+    assert sandbox.json()["status"] == "recipient_busy"
+    assert (await client.get(f"{prefix}/calls", headers=user)).json() == []
+
+    created = await client.post(
+        f"{prefix}/webhooks", json={"url": "https://example.test/dialo"}, headers=user
+    )
+    assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
+    endpoint = created.json()
+    deliveries = f"{prefix}/webhooks/{endpoint['id']}/deliveries"
+    assert (await client.get(deliveries, headers=outsider)).status_code == 404
+    assert "secret" not in (await client.get(f"{prefix}/webhooks", headers=user)).json()[0]
+
+    async with database.sessions() as db:
+        registered = await db.get(Device, device_id)
+        assert registered is not None
+        owner_id = registered.user_id
+        job = CallJob(
+            call_id=new_uuid7(), user_id=owner_id, device_id=device_id, project_id=project_id,
+            phone_number="+12025550123", mode="native", objective="", status="accepted",
+            created_at=datetime.now(UTC),
+        )
+        db.add(job)
+        await db.commit()
+        job.status = "dialing"
+        await db.flush()
+        await db.rollback()
+    assert len((await client.get(deliveries, headers=user)).json()) == 1
+
+    sent = []
+
+    async def capture(url, raw, headers):
+        assert url == endpoint["url"]
+        timestamp, received = headers["X-Dialo-Signature"].split(",")
+        expected = hmac_digest(
+            endpoint["secret"].encode(), timestamp[2:].encode() + b"." + raw, "sha256"
+        ).hex()
+        assert compare_digest(received[3:], expected)
+        assert b"+12025550123" not in raw
+        sent.append((headers["X-Dialo-Delivery"], loads(raw)))
+        return len(sent) > 1
+
+    monkeypatch.setattr(worker, "post_endpoint", capture)
+    assert await worker.deliver_batch(database, master) == 1
+    first = (await client.get(deliveries, headers=user)).json()[0]
+    assert first["attempts"] == 1 and first["next_attempt_at"] is not None
+    async with database.sessions.begin() as db:
+        await db.execute(update(WebhookDelivery).values(next_attempt_at=datetime.now(UTC)))
+    assert await worker.deliver_batch(database, master) == 1
+    assert sent[0] == sent[1]
+    assert sent[0][1]["type"] == "call.accepted"
+    assert (await client.get(deliveries, headers=user)).json()[0]["delivered_at"] is not None

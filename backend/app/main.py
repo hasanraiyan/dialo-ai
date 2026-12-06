@@ -19,6 +19,7 @@ from app.api.gateway import router as gateway_router
 from app.api.health import router
 from app.api.oauth import router as oauth_router
 from app.api.voice import router as voice_router
+from app.api.webhooks import router as webhook_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -33,6 +34,7 @@ from app.db.session import Database
 from app.gateway.routing import PostgresDeviceConnectionHub
 from app.gateway.scheduler import scheduler_loop
 from app.mcp_server.server import create_mcp_server
+from app.webhooks.delivery import run_delivery
 
 _logger = logging.getLogger(__name__)
 
@@ -76,6 +78,11 @@ def create_app(
         app.state.database = database
         app.state.auth = None
         delivery_task = asyncio.create_task(hub.run())
+        webhook_task = (
+            asyncio.create_task(run_delivery(database, config.webhook_signing_key))
+            if config.webhook_signing_key is not None and config.environment != "test"
+            else None
+        )
         scheduler_task: asyncio.Task[None] | None = None
         if config.environment != "test":
             scheduler_task = asyncio.create_task(
@@ -114,6 +121,10 @@ def create_app(
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await scheduler_task
+            if webhook_task is not None:
+                webhook_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await webhook_task
             delivery_task.cancel()
             with suppress(asyncio.CancelledError):
                 await delivery_task
@@ -163,5 +174,6 @@ def create_app(
     app.include_router(gateway_router)
     app.include_router(oauth_router)
     app.include_router(voice_router)
+    app.include_router(webhook_router)
     app.mount("/mcp", mcp_app)
     return app

@@ -13,6 +13,7 @@ from app.db.base import Base
 from app.db.session import create_engine
 from app.developer import models as developer_models  # noqa: F401
 from app.gateway import models as gateway_models  # noqa: F401
+from app.webhooks import models as webhook_models  # noqa: F401
 
 
 def migrate(connection: Connection) -> None:

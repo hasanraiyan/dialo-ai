@@ -14,7 +14,9 @@ from app.auth.types import Client
 from app.core.identifiers import new_uuid7
 from app.developer.models import DeveloperApiKey, DeveloperProject, ProjectDeviceGrant
 from app.developer.security import granted_device, key_digest
-from app.gateway.models import Device
+from app.gateway.models import CallJob, Device
+from app.gateway.schemas import CallJobStatusOut, DeviceSummaryOut
+from app.gateway.service import list_user_devices, to_call_job_status
 
 router = APIRouter(prefix="/api/v1/projects", tags=["developer projects"])
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -101,6 +103,24 @@ async def list_projects(account: Manager, db: Db) -> list[ProjectOut]:
         .order_by(DeveloperProject.id)
     )
     return [ProjectOut.model_validate(project) for project in projects]
+
+
+@router.get("/{project_id}/devices")
+async def project_devices(project: Project, db: Db) -> list[DeviceSummaryOut]:
+    allowed = select(ProjectDeviceGrant.device_id).where(
+        ProjectDeviceGrant.project_id == project.id
+    )
+    return await list_user_devices(db, project.owner_id, allowed_ids=allowed)
+
+
+@router.get("/{project_id}/calls")
+async def project_calls(project: Project, db: Db) -> list[CallJobStatusOut]:
+    jobs = await db.scalars(
+        select(CallJob)
+        .where(CallJob.project_id == project.id, CallJob.user_id == project.owner_id)
+        .order_by(CallJob.call_id.desc()).limit(50)
+    )
+    return [to_call_job_status(job) for job in jobs]
 
 
 @router.put("/{project_id}/devices/{device_id}", status_code=204)
@@ -213,3 +233,38 @@ async def rotate_key(key_id: UUID, project: Project, db: Db, response: Response)
     await db.commit()
     no_store(response)
     return IssuedApiKey(**ApiKeyOut.model_validate(replacement).model_dump(), secret=secret)
+
+
+class SandboxInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scenario: Literal["answered", "busy", "no_answer", "failed"] = "answered"
+
+
+class SandboxEvent(BaseModel):
+    status: str
+    elapsed_ms: int
+
+
+class SandboxCall(BaseModel):
+    id: UUID
+    simulated: Literal[True] = True
+    status: str
+    events: list[SandboxEvent]
+
+
+@router.post("/{project_id}/sandbox/calls", status_code=201)
+async def simulate_call(project: Project, payload: SandboxInput) -> SandboxCall:
+    """Return a simulated call lifecycle without accessing the telephony gateway."""
+    scenarios = {
+        "answered": [("ringing", 750), ("in_progress", 2200), ("completed", 5700)],
+        "busy": [("recipient_busy", 800)],
+        "no_answer": [("ringing", 750), ("no_answer", 30_000)],
+        "failed": [("failed", 350)],
+    }
+    steps = [("accepted", 0), ("dialing", 250), *scenarios[payload.scenario]]
+    return SandboxCall(
+        id=new_uuid7(),
+        status=steps[-1][0],
+        events=[SandboxEvent(status=status, elapsed_ms=offset) for status, offset in steps],
+    )

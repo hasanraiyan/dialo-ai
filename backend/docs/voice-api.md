@@ -45,3 +45,7 @@ npx --yes openapi-typescript@7.10.1 voice-openapi.json -o voice-types.ts
 
 The [JavaScript and TypeScript SDK](../../sdk/typescript/README.md) uses this
 contract for request and response types.
+
+The [Python SDK](../../sdk/python/README.md) supports synchronous and asynchronous
+clients. See [developer operations](developer-operations.md) for the sandbox and
+webhook signing contract.
