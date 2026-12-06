@@ -111,6 +111,87 @@ Dialo exposes an **MCP (Model Context Protocol)** server in `backend/app/mcp_ser
 | `list_calls` | `calls:read` | List calls requested through the authorized connection |
 | `search_call_history` | `calls:read` | Semantic + keyword search over saved AI call notes, summaries, and transcripts (proxies to the phone's `CallSearchIndex` when online, with cloud keyword fallback when offline) |
 
+> `get_call_result`, `get_call_transcript`, `list_calls`, and `search_call_history` all query the connected Android phone first via WebSocket RPC (`request_device` / `rpc_response`), falling back to PostgreSQL when the phone is offline.
+
+---
+
+## Programmable Telephony (Zero-Twilio Alternative) & Official SDKs
+
+Instead of paying per-minute **Twilio / Exotel** SIP trunk, virtual number, and PSTN media fees, Dialo turns **your own Android phone + SIM card** into a programmable telephony gateway:
+
+- **Your SIM, Your Number, Unlimited Plan:** Calls go out from your real business mobile number over your existing carrier SIM via `InCallService` and the PC-free AI Audio Helper (`127.0.0.1:8799`).
+- **Scoped Developer API Keys & Webhooks:** Issue project-scoped API keys (`Authorization: Bearer ...`) and verify signed webhook deliveries (`X-Dialo-Signature: t=...,v1=...`) without managing SIP/WebRTC servers.
+- **Multi-SIM & Approval Controls:** Route calls to a specific SIM (`sim_id`), enforce device approval or pre-authorized mode, and wait for terminal call snapshots or paginate events cleanly.
+
+### TypeScript / JavaScript SDK (`@dialoai/sdk`)
+
+Published on npm as **`@dialoai/sdk`** (`sdk/typescript`, Node.js >= 20.3.0):
+
+```bash
+npm install @dialoai/sdk
+```
+
+```ts
+import { Dialo, DialoApiError, DialoTimeoutError } from "@dialoai/sdk";
+
+const dialo = new Dialo({
+  apiKey: process.env.DIALO_API_KEY!,
+  baseUrl: process.env.DIALO_API_ORIGIN!,
+});
+
+const [device] = await dialo.devices.list();
+if (!device) throw new Error("No authorized device found");
+
+const call = await dialo.calls.create(
+  {
+    to: "+9198XXXXXXXX",
+    device_id: device.device_id,
+    mode: "native",
+  },
+  { idempotencyKey: "invoice-402-followup" },
+);
+
+const completed = await dialo.calls.wait(call.id, { timeoutMs: 300_000 });
+console.log(completed.status);
+```
+
+- **Devices (`dialo.devices`):** `list()`, `get(id)`, `status(id)`, `capabilities(id)`, `sims(id)`
+- **Calls (`dialo.calls`):** `create(input, { idempotencyKey })`, `get(id)`, `list({ before, limit })`, `iterate()`, `events(id, { after, limit })`, `cancel(id)`, `hangup(id)`, `wait(id, { timeoutMs, pollIntervalMs })`
+- **Reliability:** Auto-generates `Idempotency-Key` on `calls.create()`, retries `GET` and idempotent `POST /api/v1/calls` on `429`/`502`/`503`/`504` (honoring `Retry-After`), never auto-retries `cancel`/`hangup`, and throws `DialoApiError` / `DialoTimeoutError`.
+
+### Python SDK (`dialo`)
+
+Available in `sdk/python` (Python >= 3.11, sync `Dialo` & async `AsyncDialo` + Pydantic models):
+
+```bash
+python -m pip install ./sdk/python
+```
+
+```python
+import os
+from dialo import Dialo, verify_webhook
+
+with Dialo(
+    api_key=os.environ["DIALO_API_KEY"],
+    base_url=os.environ["DIALO_API_ORIGIN"],
+) as client:
+    device = client.devices.list()[0]
+    call = client.calls.create(
+        to="+9198XXXXXXXX",
+        device_id=device.device_id,
+        mode="native",
+        idempotency_key="invoice-402-followup",
+    )
+    print(client.calls.wait(call.id).status)
+
+# Verify webhook signature against the raw HTTP body bytes:
+is_valid = verify_webhook(raw_body, signature_header, webhook_secret)
+```
+
+### Website Documentation (Fumadocs)
+
+Full interactive documentation for both SDKs, MCP, and Android setup is built into `website/` using **Fumadocs** (`fumadocs-core`, `fumadocs-ui`, `fumadocs-mdx`, `MiniSearch`, and `llms.txt` generation) at `/docs`, `/docs/sdk`, `/docs/mcp`, and `/docs/android`.
+
 ## Repository Structure
 
 ```text
