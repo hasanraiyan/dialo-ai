@@ -65,6 +65,28 @@ console.log(completed.status);
 - `dialo.calls.hangup(callId, options?)` — Hang up an active call (single attempt).
 - `dialo.calls.wait(callId, { timeoutMs?, pollIntervalMs?, signal? })` — Poll until `call.terminal` is `true`.
 
+## External Media Streaming (`mode: "external_media"`)
+
+Stream raw cellular call audio (`pcm_s16le`, `16000` Hz mono, `20` ms / `640`-byte frames) bidirectionally to your own `wss://` server (requires the Android Audio Helper to be running):
+
+```ts
+const streamCall = await dialo.calls.create({
+  to: "+9198XXXXXXXX",
+  device_id: device.device_id,
+  mode: "external_media",
+  if_busy: "reject",
+  max_duration_seconds: 180,
+  media: {
+    url: "wss://agent.example.com/dialo-media",
+    direction: "bidirectional",
+    encoding: "pcm_s16le",
+    sample_rate: 16000,
+  },
+});
+```
+
+Dialo connects to your `wss://` endpoint and exchanges JSON frames (`connected`, `start`, `media` with base64 PCM `payload`, `clear`, and `stop`).
+
 ## Error Handling
 
 ```ts

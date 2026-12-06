@@ -35,7 +35,7 @@ export default function DemoPage() {
           href="/download"
           className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
         >
-          Download Android APK (v0.1.3)
+          Download Android APK (v0.1.4)
         </Link>
         <a
           href={DEMO_ASSET_URL}

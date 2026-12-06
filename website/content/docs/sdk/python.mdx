@@ -32,6 +32,24 @@ with Dialo(
     print(completed.status)
 ```
 
+## External Media Streaming (`mode="external_media"`)
+
+Stream live `pcm_s16le` (`16000` Hz mono, `20` ms frames) bidirectionally to your `wss://` server:
+
+```python
+call = client.calls.create(
+    to="+9198XXXXXXXX",
+    device_id=device.device_id,
+    mode="external_media",
+    media={
+        "url": "wss://agent.example.com/dialo-media",
+        "direction": "bidirectional",
+        "encoding": "pcm_s16le",
+        "sample_rate": 16000,
+    },
+)
+```
+
 ## Async Client (`AsyncDialo`)
 
 ```python

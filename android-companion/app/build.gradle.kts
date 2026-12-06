@@ -13,10 +13,10 @@ android {
         targetSdk = 34
         versionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull())
             ?: System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
-            ?: 4
+            ?: 5
         versionName = project.findProperty("versionName")?.toString()
             ?: System.getenv("ANDROID_VERSION_NAME")
-            ?: "0.1.3"
+            ?: "0.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

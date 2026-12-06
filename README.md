@@ -120,6 +120,7 @@ Dialo exposes an **MCP (Model Context Protocol)** server in `backend/app/mcp_ser
 Instead of paying per-minute **Twilio / Exotel** SIP trunk, virtual number, and PSTN media fees, Dialo turns **your own Android phone + SIM card** into a programmable telephony gateway:
 
 - **Your SIM, Your Number, Unlimited Plan:** Calls go out from your real business mobile number over your existing carrier SIM via `InCallService` and the PC-free AI Audio Helper (`127.0.0.1:8799`).
+- **Native, Managed AI & External Media Streaming:** Place standard SIM calls (`mode: "native"`), autonomous AI calls (`mode: "managed_ai"`), or stream raw bidirectional `pcm_s16le` 16 kHz audio to your own `wss://` server (`mode: "external_media"`).
 - **Scoped Developer API Keys & Webhooks:** Issue project-scoped API keys (`Authorization: Bearer ...`) and verify signed webhook deliveries (`X-Dialo-Signature: t=...,v1=...`) without managing SIP/WebRTC servers.
 - **Multi-SIM & Approval Controls:** Route calls to a specific SIM (`sim_id`), enforce device approval or pre-authorized mode, and wait for terminal call snapshots or paginate events cleanly.
 

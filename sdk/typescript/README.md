@@ -26,6 +26,8 @@ const completed = await dialo.calls.wait(call.id, { timeoutMs: 300_000 });
 console.log(completed.status);
 ```
 
+To stream raw `pcm_s16le` (16 kHz mono, 20 ms frames) audio bidirectionally to your own `wss://` server, pass `mode: "external_media"` with `media: { url: "wss://...", direction: "bidirectional", encoding: "pcm_s16le", sample_rate: 16000 }`.
+
 Set `DIALO_API_ORIGIN` to the server origin, for example
 `https://api.example.com`. The SDK appends the versioned API paths.
 
