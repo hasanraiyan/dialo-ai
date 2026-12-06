@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0021_external_media_mode_constraint"
+revision = "0021_external_media_mode"
 down_revision = "0020_external_media"
 branch_labels = None
 depends_on = None
