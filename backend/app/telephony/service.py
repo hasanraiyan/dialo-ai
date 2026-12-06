@@ -141,12 +141,14 @@ async def create_call(
     idempotency_key: str | None = None,
     project_id: UUID | None = None,
     request_fingerprint: bytes | None = None,
+    media_url: str | None = None,
+    stream_id: UUID | None = None,
 ) -> dict[str, object]:
     require_scope(scopes, "calls:write")
     clean_number = validate_phone_number(phone_number)
-    if mode not in {"managed_ai", "native"}:
+    if mode not in {"managed_ai", "native", "external_media"}:
         raise ValueError("Unsupported call mode.")
-    if mode == "native" and re.fullmatch(r"\+?[0-9]{4,15}", clean_number) is None:
+    if mode in {"native", "external_media"} and re.fullmatch(r"\+?[0-9]{3,15}", clean_number) is None:
         raise ValueError("Invalid phone number format for native calls.")
     if mode == "managed_ai" and not objective.strip():
         raise ValueError("objective is required.")
@@ -163,12 +165,17 @@ async def create_call(
     await enforce_daily_quota(db, user_id, now)
     dev, default_sim_id = await resolve_device(db, user_id, device_id)
     resolved_sim = sim_id or default_sim_id
-    if mode == "native":
+    if mode in {"native", "external_media"}:
         if not await hub.native_available(dev.id, db):
             raise ValueError("An Android device connected with native call support is required.")
         if not dev.default_dialer or not dev.remote_calling_enabled:
             raise ValueError("The device must be the default dialer with remote calling enabled.")
-    if mode == "native" or project_id is not None:
+    if mode == "external_media":
+        if not dev.audio_helper_ready:
+            raise ValueError("The device audio helper must be ready for external media calls.")
+        if not media_url or stream_id is None:
+            raise ValueError("media configuration is required for external media calls.")
+    if mode in {"native", "external_media"} or project_id is not None:
         if (
             sim_id
             and await db.scalar(
@@ -207,6 +214,8 @@ async def create_call(
         instructions=instructions.strip(),
         language=language.strip(),
         sim_id=resolved_sim,
+        media_url=media_url,
+        stream_id=stream_id,
         if_busy=busy_policy,
         status=initial_status,
         phone_state="idle",

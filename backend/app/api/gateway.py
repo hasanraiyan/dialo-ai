@@ -4,12 +4,14 @@ from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
 from starlette.websockets import WebSocketState
 
 from app.auth.http import Current, Db
 from app.db.session import Database
-from app.gateway.models import Device
+from app.gateway.models import CallJob, Device
 from app.gateway.schemas import (
+    TERMINAL_CALL_STATUSES,
     CallEventIn,
     CallJobStatusOut,
     CallResultIn,
@@ -37,6 +39,8 @@ from app.gateway.service import (
     sync_device_readiness,
     to_call_job_status,
 )
+from app.media.endpoint import connect_destination, resolve_destination
+from app.media.relay import relay
 
 router = APIRouter(prefix="/api/v1/gateway", tags=["gateway"])
 
@@ -170,23 +174,29 @@ async def reconcile_device_endpoint(
     return DeviceReconcileResponse(reconciled_call_ids=reconciled)
 
 
-@router.websocket("/device/ws")
-async def device_websocket_endpoint(ws: WebSocket) -> None:
-    token = ws.headers.get("x-device-token") or ws.query_params.get("token")
+async def _authenticate_ws(ws: WebSocket, *, allow_query: bool) -> Device | None:
+    token = ws.headers.get("x-device-token") or (
+        ws.query_params.get("token") if allow_query else None
+    )
     if not token:
         auth = ws.headers.get("authorization", "")
         scheme, _, value = auth.partition(" ")
         if scheme.lower() == "bearer":
             token = value
     if not token:
-        await ws.close(code=4401)
-        return
+        return None
     database = cast(Database, ws.app.state.database)
     async with database.sessions() as db:
-        device = await authenticate_device(db, token.strip())
+        return await authenticate_device(db, token.strip())
+
+
+@router.websocket("/device/ws")
+async def device_websocket_endpoint(ws: WebSocket) -> None:
+    device = await _authenticate_ws(ws, allow_query=True)
     if device is None:
         await ws.close(code=4401)
         return
+    database = cast(Database, ws.app.state.database)
 
     hub: DeviceConnectionHub | None = getattr(ws.app.state, "gateway_hub", None)
     if hub is None:
@@ -254,6 +264,42 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
     finally:
         async with database.sessions() as db:
             await hub.disconnect_socket(device.id, ws, db)
+        if ws.client_state != WebSocketState.DISCONNECTED:
+            with suppress(Exception):
+                await ws.close()
+
+
+@router.websocket("/device/media/{call_id}")
+async def device_media_websocket_endpoint(ws: WebSocket, call_id: UUID) -> None:
+    device = await _authenticate_ws(ws, allow_query=False)
+    if device is None:
+        await ws.close(code=4401)
+        return
+    database = cast(Database, ws.app.state.database)
+    async with database.sessions() as db:
+        job = await db.scalar(
+            select(CallJob).where(
+                CallJob.call_id == call_id,
+                CallJob.device_id == device.id,
+                CallJob.mode == "external_media",
+            )
+        )
+    if (
+        job is None
+        or not job.media_url
+        or job.stream_id is None
+        or job.status in TERMINAL_CALL_STATUSES
+    ):
+        await ws.close(code=1008)
+        return
+    try:
+        destination = await resolve_destination(job.media_url)
+        await ws.accept()
+        async with await connect_destination(destination) as external:
+            await relay(ws, external, call_id=str(job.call_id), stream_id=str(job.stream_id))
+    except (WebSocketDisconnect, ValueError, OSError):
+        pass
+    finally:
         if ws.client_state != WebSocketState.DISCONNECTED:
             with suppress(Exception):
                 await ws.close()

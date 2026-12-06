@@ -205,12 +205,13 @@ export interface components {
              * @default 180
              */
             max_duration_seconds: number;
+            media?: components["schemas"]["MediaInput"] | null;
             /**
              * Mode
              * @default native
              * @enum {string}
              */
-            mode: "native" | "managed_ai";
+            mode: "native" | "managed_ai" | "external_media";
             /** Sim Id */
             sim_id?: string | null;
             /** To */
@@ -322,6 +323,29 @@ export interface components {
         /** ErrorEnvelope */
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        /** MediaInput */
+        MediaInput: {
+            /**
+             * Direction
+             * @default bidirectional
+             * @constant
+             */
+            direction: "bidirectional";
+            /**
+             * Encoding
+             * @default pcm_s16le
+             * @constant
+             */
+            encoding: "pcm_s16le";
+            /**
+             * Sample Rate
+             * @default 16000
+             * @constant
+             */
+            sample_rate: 16000;
+            /** Url */
+            url: string;
         };
         /** PublicCall */
         PublicCall: {

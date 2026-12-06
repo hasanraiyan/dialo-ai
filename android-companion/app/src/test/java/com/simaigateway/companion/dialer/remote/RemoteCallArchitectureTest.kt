@@ -170,8 +170,11 @@ class RemoteCallArchitectureTest {
         assertEquals(RemoteCallMode.MANAGED_AI, RemoteCallRequest.fromJson(
             JSONObject().put("call_id", "legacy")
         ).mode)
+        assertEquals(RemoteCallMode.EXTERNAL_MEDIA, RemoteCallRequest.fromJson(
+            JSONObject().put("call_id", "external").put("mode", "external_media")
+        ).mode)
         val unsupported = RemoteCallRequest.fromJson(
-            json.put("call_id", "external").put("mode", "external_media")
+            json.put("call_id", "unknown").put("mode", "unknown_mode")
         )
         assertEquals(RemoteCallStatus.FAILED, dispatcher.submit(unsupported).status)
         assertEquals(RemoteCallStatus.DIALING, dispatcher.submit(native).status)
@@ -272,7 +275,7 @@ class RemoteCallArchitectureTest {
 
         override fun notReadyReason(mode: RemoteCallMode): String? = when (mode) {
             RemoteCallMode.MANAGED_AI -> notReady
-            RemoteCallMode.NATIVE -> null
+            RemoteCallMode.NATIVE, RemoteCallMode.EXTERNAL_MEDIA -> null
             RemoteCallMode.UNSUPPORTED -> "Unsupported call mode"
         }
 

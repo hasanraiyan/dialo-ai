@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.gateway import get_hub
 from app.auth.http import Db, no_store
 from app.core.errors import ErrorEnvelope
+from app.core.identifiers import new_uuid7
 from app.developer.models import ProjectDeviceGrant
 from app.developer.security import VoiceIdentity, VoicePrincipal, granted_device
 from app.gateway.models import CallEvent, CallJob, Device
@@ -21,6 +22,7 @@ from app.gateway.service import (
     list_user_devices,
     to_call_job_status,
 )
+from app.media.endpoint import resolve_destination
 from app.telephony.service import IdempotencyConflict, cancel_call, create_call
 
 router = APIRouter(
@@ -111,6 +113,15 @@ class AgentInput(BaseModel):
     language: str = Field(default="", max_length=64)
 
 
+class MediaInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+    direction: Literal["bidirectional"] = "bidirectional"
+    encoding: Literal["pcm_s16le"] = "pcm_s16le"
+    sample_rate: Literal[16000] = 16000
+
+
 class CallInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,8 +129,9 @@ class CallInput(BaseModel):
     to: Annotated[str, StringConstraints(pattern=r"^(\+[1-9][0-9]{3,14}|[1-9][0-9]{2,14})$")]
     device_id: UUID
     sim_id: str | None = Field(default=None, min_length=1, max_length=120)
-    mode: Literal["native", "managed_ai"] = "native"
+    mode: Literal["native", "managed_ai", "external_media"] = "native"
     agent: AgentInput | None = None
+    media: MediaInput | None = None
     if_busy: Literal["reject", "queue"] = "reject"
     max_duration_seconds: int = Field(default=180, ge=30, le=300)
 
@@ -207,6 +219,20 @@ async def make_call(
         raise HTTPException(409, "The device is not enabled for remote calling")
     if (payload.mode == "managed_ai") != (payload.agent is not None):
         raise HTTPException(422, "An agent is required only for managed AI calls")
+    if (payload.mode == "external_media") != (payload.media is not None):
+        raise HTTPException(422, "Media configuration is required only for external media calls")
+
+    media_url: str | None = None
+    stream_id: UUID | None = None
+    if payload.media is not None:
+        if not device.audio_helper_ready:
+            raise HTTPException(409, "The device audio helper is not ready")
+        try:
+            await resolve_destination(payload.media.url)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        media_url = payload.media.url
+        stream_id = new_uuid7()
 
     objective = payload.agent.instructions.strip() if payload.agent else ""
     language = payload.agent.language if payload.agent else ""
@@ -231,6 +257,8 @@ async def make_call(
             project_id=project.id,
             request_fingerprint=fingerprint,
             mode=payload.mode,
+            media_url=media_url,
+            stream_id=stream_id,
         )
     except IdempotencyConflict as error:
         raise HTTPException(409, str(error)) from None

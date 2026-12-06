@@ -108,10 +108,18 @@ class Agent(TypedDict, total=False):
     language: str
 
 
+class MediaConfig(TypedDict, total=False):
+    url: Required[str]
+    direction: Literal["bidirectional"]
+    encoding: Literal["pcm_s16le"]
+    sample_rate: Literal[16000]
+
+
 class CreateOptions(TypedDict, total=False):
-    mode: Literal["native", "managed_ai"]
+    mode: Literal["native", "managed_ai", "external_media"]
     sim_id: str | None
     agent: Agent | None
+    media: MediaConfig | None
     if_busy: Literal["reject", "queue"]
     max_duration_seconds: int
     idempotency_key: str | None
@@ -121,9 +129,10 @@ def _create(
     to: str,
     device_id: str,
     *,
-    mode: Literal["native", "managed_ai"] = "native",
+    mode: Literal["native", "managed_ai", "external_media"] = "native",
     sim_id: str | None = None,
     agent: Agent | None = None,
+    media: MediaConfig | None = None,
     if_busy: Literal["reject", "queue"] = "reject",
     max_duration_seconds: int = 180,
     idempotency_key: str | None = None,
@@ -131,18 +140,21 @@ def _create(
     key = str(uuid4()) if idempotency_key is None else idempotency_key
     if not key.strip() or len(key) > 128:
         raise ValueError("idempotency_key must contain 1 to 128 characters")
+    body: dict[str, Any] = {
+        "to": to,
+        "device_id": device_id,
+        "mode": mode,
+        "sim_id": sim_id,
+        "agent": agent,
+        "if_busy": if_busy,
+        "max_duration_seconds": max_duration_seconds,
+    }
+    if media is not None:
+        body["media"] = media
     return _Request(
         "POST",
         "calls",
-        body={
-            "to": to,
-            "device_id": device_id,
-            "mode": mode,
-            "sim_id": sim_id,
-            "agent": agent,
-            "if_busy": if_busy,
-            "max_duration_seconds": max_duration_seconds,
-        },
+        body=body,
         key=key,
     )
 

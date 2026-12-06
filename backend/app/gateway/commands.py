@@ -16,6 +16,8 @@ def call_command(job: CallJob, *, requires_approval: bool = False) -> dict[str, 
         "created_at_ms": int(job.created_at.timestamp() * 1000),
         "requires_approval": requires_approval,
     }
+    if job.stream_id is not None:
+        call["stream_id"] = str(job.stream_id)
     if job.expires_at is not None:
         call["expires_at_ms"] = int(job.expires_at.timestamp() * 1000)
     return {

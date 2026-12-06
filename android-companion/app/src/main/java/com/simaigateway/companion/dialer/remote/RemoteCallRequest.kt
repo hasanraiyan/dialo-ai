@@ -5,12 +5,14 @@ import org.json.JSONObject
 enum class RemoteCallMode(val wireName: String) {
     MANAGED_AI("managed_ai"),
     NATIVE("native"),
+    EXTERNAL_MEDIA("external_media"),
     UNSUPPORTED("unsupported");
 
     companion object {
         fun fromWire(value: String): RemoteCallMode = when (value) {
             "", "managed_ai" -> MANAGED_AI
             "native" -> NATIVE
+            "external_media" -> EXTERNAL_MEDIA
             else -> UNSUPPORTED
         }
     }

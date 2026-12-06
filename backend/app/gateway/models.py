@@ -122,6 +122,8 @@ class CallJob(Base):
     instructions: Mapped[str] = mapped_column(Text, server_default="")
     language: Mapped[str] = mapped_column(String(64), server_default="")
     sim_id: Mapped[str | None] = mapped_column(String(120))
+    media_url: Mapped[str | None] = mapped_column(String(2048))
+    stream_id: Mapped[UUID | None] = mapped_column(Uuid)
     if_busy: Mapped[str] = mapped_column(String(16), server_default="reject")
     status: Mapped[str] = mapped_column(String(32), server_default="accepted")
     phone_state: Mapped[str] = mapped_column(String(32), server_default="idle")

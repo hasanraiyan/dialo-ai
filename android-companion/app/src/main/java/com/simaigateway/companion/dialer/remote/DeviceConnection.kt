@@ -89,6 +89,19 @@ object DeviceConnection {
     @Volatile private var running = false
     private val eventSeq = AtomicInteger(1)
 
+    internal fun mediaSocketClient(): OkHttpClient = http
+
+    internal fun mediaSocketRequest(ctx: Context, callId: String): Request? {
+        val app = ctx.applicationContext
+        val base = CloudAuthManager.backendUrl(app).trimEnd('/')
+        val token = CloudAuthManager.currentDeviceToken(app) ?: return null
+        if (!base.startsWith("https://")) return null
+        return Request.Builder()
+            .url("$base/api/v1/gateway/device/media/$callId")
+            .header("x-device-token", token)
+            .build()
+    }
+
     fun isRemoteCallingEnabled(ctx: Context): Boolean =
         ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_REMOTE_ENABLED, false)

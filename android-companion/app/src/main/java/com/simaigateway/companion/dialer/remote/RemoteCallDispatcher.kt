@@ -7,6 +7,7 @@ import com.simaigateway.companion.dialer.AiCallSession
 import com.simaigateway.companion.dialer.AiCallSessionListener
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
+import com.simaigateway.companion.dialer.HelperControl
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,13 +40,15 @@ class AndroidRemoteTelephonyAdapter(private val ctx: Context) : RemoteTelephonyA
     override fun notReadyReason(mode: RemoteCallMode): String? = when (mode) {
         RemoteCallMode.MANAGED_AI -> AiCallSession.notReady(app)
         RemoteCallMode.NATIVE -> NativeRemoteCall.notReady(app)
+        RemoteCallMode.EXTERNAL_MEDIA -> NativeRemoteCall.notReady(app)
+            ?: if (!HelperControl.isUp()) "The audio helper isn't running. Start it in Settings -> Setup." else null
         RemoteCallMode.UNSUPPORTED -> "Unsupported remote call mode."
     }
 
     override fun isPhoneBusy(): Boolean = CallManager.isBusy()
 
     override fun placeRemoteCall(request: RemoteCallRequest, listener: RemoteCallListener): String? {
-        if (request.mode == RemoteCallMode.NATIVE) {
+        if (request.mode == RemoteCallMode.NATIVE || request.mode == RemoteCallMode.EXTERNAL_MEDIA) {
             return NativeRemoteCall.place(app, request, listener)
         }
         val sim = DialerData.findSimById(app, request.simId)

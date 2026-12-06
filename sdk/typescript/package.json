@@ -1,6 +1,6 @@
 {
   "name": "@dialoai/sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed server-side JavaScript and TypeScript client for the Dialo Voice API",
   "license": "Apache-2.0",
   "repository": {

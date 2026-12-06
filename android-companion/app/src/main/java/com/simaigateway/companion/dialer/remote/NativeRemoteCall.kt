@@ -3,6 +3,7 @@ package com.simaigateway.companion.dialer.remote
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,13 +11,14 @@ import android.telecom.Call
 import android.telecom.DisconnectCause
 import com.simaigateway.companion.dialer.CallManager
 import com.simaigateway.companion.dialer.DialerData
+import com.simaigateway.companion.dialer.media.MediaTransport
 import java.util.UUID
 
-/** Binds native remote requests to Telecom calls using outgoing call extras. */
+/** Binds native and external-media remote requests to Telecom calls using outgoing call extras. */
 internal object NativeRemoteCall {
     private const val CALL_ID = "com.simaigateway.companion.NATIVE_CALL_ID"
     private const val PROCESS_ID = "com.simaigateway.companion.NATIVE_CALL_PROCESS"
-    private val dialableNumber = Regex("[+]?[0-9]{4,15}")
+    private val dialableNumber = Regex("[+]?[0-9]{3,15}")
     private val processId = UUID.randomUUID().toString()
     private val main = Handler(Looper.getMainLooper())
     private var session: Session? = null
@@ -40,7 +42,7 @@ internal object NativeRemoteCall {
         }
 
         main.post {
-            val next = Session(request, listener)
+            val next = Session(context.applicationContext, request, listener)
             session = next
             val sim = DialerData.findSimById(context, request.simId)
             val error = notReady(context) ?: when {
@@ -105,12 +107,17 @@ internal object NativeRemoteCall {
         session?.takeIf { it.call === call }?.let { it.reportDisconnect(call) }
     }
 
-    private class Session(val request: RemoteCallRequest, val listener: RemoteCallListener) {
+    private class Session(
+        private val appContext: Context,
+        val request: RemoteCallRequest,
+        val listener: RemoteCallListener,
+    ) {
         var call: Call? = null
             private set
         var cancelled = false
         private var connected = false
         private var timedOut = false
+        private var mediaTransport: MediaTransport? = null
 
         val creationTimeout = Runnable {
             finish { listener.onFailed(request.callId, "Timed out waiting for Telecom to create the call.") }
@@ -142,6 +149,9 @@ internal object NativeRemoteCall {
                     connected = true
                     main.removeCallbacks(answerTimeout)
                     main.postDelayed(durationTimeout, request.clampedDurationSeconds() * 1000L)
+                    if (request.mode == RemoteCallMode.EXTERNAL_MEDIA) {
+                        startMediaTransport(call)
+                    }
                     listener.onNativeConnected(request.callId)
                 }
                 Call.STATE_DISCONNECTED -> reportDisconnect(call)
@@ -153,6 +163,38 @@ internal object NativeRemoteCall {
             timedOut = true
             call?.disconnect()
             listener.onTimedOut(request.callId)
+        }
+
+        private fun startMediaTransport(call: Call) {
+            val req = DeviceConnection.mediaSocketRequest(appContext, request.callId)
+            if (req == null) {
+                call.disconnect()
+                finish { listener.onFailed(request.callId, "Media gateway connection is unavailable.") }
+                return
+            }
+            val transport = MediaTransport(
+                client = DeviceConnection.mediaSocketClient(),
+                captureSource = MediaRecorder.AudioSource.VOICE_DOWNLINK,
+            ) { reason ->
+                main.post {
+                    if (session === this && !cancelled && !timedOut) {
+                        val msg = when (reason) {
+                            MediaTransport.Reason.AUDIO_UNAVAILABLE -> "Audio helper capture failed."
+                            MediaTransport.Reason.INVALID_MESSAGE -> "Invalid media stream message."
+                            MediaTransport.Reason.TRANSPORT_LOST -> "Media stream disconnected."
+                        }
+                        call.disconnect()
+                        finish { listener.onFailed(request.callId, msg) }
+                    }
+                }
+            }
+            mediaTransport = transport
+            runCatching { transport.start(req) }.onFailure {
+                mediaTransport = null
+                transport.close()
+                call.disconnect()
+                finish { listener.onFailed(request.callId, "Failed to start media transport.") }
+            }
         }
 
         fun reportDisconnect(call: Call) {
@@ -175,6 +217,8 @@ internal object NativeRemoteCall {
             main.removeCallbacks(answerTimeout)
             main.removeCallbacks(durationTimeout)
             call?.unregisterCallback(callback)
+            mediaTransport?.close()
+            mediaTransport = null
             CallExecutionLock.release(request.callId)
             if (!cancelled) report()
         }
