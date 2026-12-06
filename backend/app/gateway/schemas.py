@@ -113,6 +113,7 @@ class DeviceHeartbeatRequest(BaseModel):
 
 class PendingCallJobOut(BaseModel):
     call_id: UUID
+    mode: str = "managed_ai"
     phone_number: str
     objective: str
     instructions: str
@@ -122,6 +123,7 @@ class PendingCallJobOut(BaseModel):
     sim_id: str | None
     idempotency_key: str | None
     expires_at: datetime | None
+    expires_at_ms: int | None = None
     requires_approval: bool = False
 
 

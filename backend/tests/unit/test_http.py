@@ -208,9 +208,7 @@ async def test_validation_and_http_errors_are_logged_in_production(
         async with AsyncClient(
             transport=ASGITransport(app=prod_app), base_url="http://test"
         ) as prod_client:
-            val_res = await prod_client.post(
-                "/items/abc", json={"count": "private-bad-value"}
-            )
+            val_res = await prod_client.post("/items/abc", json={"count": "private-bad-value"})
             http_res = await prod_client.post("/items/conflict", json={"count": 1})
     finally:
         root_logger.removeHandler(handler)

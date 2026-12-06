@@ -1,6 +1,5 @@
 package com.simaigateway.companion.dialer.remote
 
-import com.simaigateway.companion.dialer.AiCallSessionListener
 import com.simaigateway.companion.dialer.GeminiLiveClient
 import com.simaigateway.companion.dialer.LiveCallbacks
 import org.json.JSONObject
@@ -130,7 +129,7 @@ class RemoteCallArchitectureTest {
         assertEquals("device_busy", rejected.failureCode)
 
         val queued = dispatcher.submit(
-            RemoteCallRequest("c_queue", "+912222222222", "Ask", ifBusy = BusyPolicy.QUEUE, idempotencyKey = "k_q", createdAtMs = 1000L, expiresAtMs = 100_000L)
+            RemoteCallRequest("c_queue", "+912222222222", "Ask", ifBusy = BusyPolicy.QUEUE, idempotencyKey = "k_q", createdAtMs = 1000L, expiresAtMs = 100_000L), nowMs = 1000L
         )
         assertEquals(RemoteCallStatus.QUEUED, queued.status)
 
@@ -151,13 +150,40 @@ class RemoteCallArchitectureTest {
     }
 
     @Test
+    fun dispatcher_tracksNativeCallsWithoutAnAgentAndRejectsUnknownModes() {
+        val adapter = FakeTelephonyAdapter().apply { notReady = "No AI configured" }
+        val dispatcher = RemoteCallDispatcher(RemoteCallStore(), adapter)
+        val native = RemoteCallRequest("native", "+919876543210", "", mode = RemoteCallMode.NATIVE)
+        val json = native.toJson().put("sim_id", JSONObject.NULL)
+        assertEquals(native, RemoteCallRequest.fromJson(json))
+        assertEquals(RemoteCallMode.MANAGED_AI, RemoteCallRequest.fromJson(
+            JSONObject().put("call_id", "legacy")
+        ).mode)
+        val unsupported = RemoteCallRequest.fromJson(
+            json.put("call_id", "external").put("mode", "external_media")
+        )
+        assertEquals(RemoteCallStatus.FAILED, dispatcher.submit(unsupported).status)
+        assertEquals(RemoteCallStatus.DIALING, dispatcher.submit(native).status)
+
+        adapter.lastListener?.onNativeConnected(native.callId)
+        val connected = dispatcher.getStatus(native.callId)
+        assertEquals(RemoteCallStatus.IN_PROGRESS, connected?.status)
+        assertEquals(AgentState.IDLE, connected?.agentState)
+        assertEquals(RemoteCallStatus.CANCELLED, dispatcher.cancel(native.callId)?.status)
+        assertEquals(listOf(native.callId), adapter.disconnectedCallIds)
+
+        adapter.lastListener?.onTimedOut(native.callId)
+        assertEquals(RemoteCallStatus.CANCELLED, dispatcher.getStatus(native.callId)?.status)
+    }
+
+    @Test
     fun dispatcher_respectsApprovalAndHumanTakeoverCancellationRules() {
         val store = RemoteCallStore()
         val adapter = FakeTelephonyAdapter()
         val dispatcher = RemoteCallDispatcher(store, adapter)
 
         val awaiting = dispatcher.submit(
-            RemoteCallRequest("c_app", "+913333333333", "Ask", requiresApproval = true, createdAtMs = 1000L, expiresAtMs = 100_000L)
+            RemoteCallRequest("c_app", "+913333333333", "Ask", requiresApproval = true, createdAtMs = 1000L, expiresAtMs = 100_000L), nowMs = 1000L
         )
         assertEquals(RemoteCallStatus.AWAITING_APPROVAL, awaiting.status)
         assertTrue(adapter.placedCallIds.isEmpty())
@@ -228,16 +254,20 @@ class RemoteCallArchitectureTest {
         var notReady: String? = null
         val placedCallIds = ArrayList<String>()
         val disconnectedCallIds = ArrayList<String>()
-        var lastListener: AiCallSessionListener? = null
+        var lastListener: RemoteCallListener? = null
 
         override fun validateDestination(phoneNumber: String): String? =
             RemoteCallPolicy.validateDestination(phoneNumber, isEmergency = false, isNeverAi = false)
 
-        override fun notReadyReason(): String? = notReady
+        override fun notReadyReason(mode: RemoteCallMode): String? = when (mode) {
+            RemoteCallMode.MANAGED_AI -> notReady
+            RemoteCallMode.NATIVE -> null
+            RemoteCallMode.UNSUPPORTED -> "Unsupported call mode"
+        }
 
         override fun isPhoneBusy(): Boolean = busy
 
-        override fun placeRemoteCall(request: RemoteCallRequest, listener: AiCallSessionListener): String? {
+        override fun placeRemoteCall(request: RemoteCallRequest, listener: RemoteCallListener): String? {
             placedCallIds.add(request.callId)
             lastListener = listener
             return null

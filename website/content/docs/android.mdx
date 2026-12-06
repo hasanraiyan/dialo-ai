@@ -1,0 +1,62 @@
+---
+title: Android Setup, SIE & Document RAG
+description: Install the signed APK, grant permissions, pair the PC-free AI Audio Helper, configure Superlinked SIE + Gemini/OpenAI, and use PDF/Word RAG.
+---
+
+## 1. Download & Install (`v0.1.1`)
+
+Download the signed Android release APK (`com.simaigateway.companion`, Android 8.0+ / API 26+) from GitHub Releases:
+
+- **Direct APK:** `https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.1/app-release.apk`
+- **Release Page:** [Dialo v0.1.1](https://github.com/hasanraiyan/dialo-ai/releases/tag/v0.1.1)
+
+Allow **Install unknown apps** from your browser or Files app if prompted, or install via ADB:
+
+```powershell
+adb install -r app-release.apk
+```
+
+## 2. Permissions & Default Phone App
+
+1. Open **Dialo → More (⋮) → Settings → Setup & Audio Helper**.
+2. Tap **Allow permissions** and grant **Phone & Call Logs**, **Contacts**, **Microphone**, and **Notifications**.
+3. Tap **Default phone app** and select **Dialo Phone** (`ROLE_DIALER`).
+
+## 3. PC-Free AI Audio Helper (Wireless Debugging)
+
+The AI Audio Helper runs locally on `127.0.0.1:8799` so the live AI can hear callers and speak into the carrier call path without a PC.
+
+1. Connect your phone to **Wi-Fi**.
+2. In **Setup & Audio Helper**, tap **Open About phone** → **Software information** → tap **Build number** 7 times to enable **Developer options**.
+3. Tap **Open Developer options** and turn **ON** **Wireless debugging**.
+4. Return to Dialo and tap **Pair** (this posts a **Dialo pairing** notification with an **Enter code** reply box).
+5. Tap **Wireless debugging → Pair device with pairing code** and **stay on that dialog**.
+6. Pull down the notification shade, tap **Enter code** on **Dialo pairing**, and submit the 6-digit code.
+7. Return to Dialo and tap **Start helper** until it displays:
+   `Running. AI call audio and recording are ready.`
+8. *(Optional)* Tap **Open Audio Lab** to view pairing/helper logs or test audio routing.
+
+### Device-Specific Audio Check (`Who the AI listens to`)
+
+Make **1–2 quick test AI calls** first. Android OEMs route downlink caller audio differently — if the other side's voice does not reach the AI, open **Settings → AI settings → Voice call options → Who the AI listens to** and switch between `Other person on call (default)` and `Alternate stream`.
+
+## 4. Superlinked SIE & Live Voice Models
+
+Open **Settings → AI settings**, turn **ON** **Enable Dialo AI**, and add **Superlinked SIE** (`https://api.superlinked.com/v1`) plus **Google Gemini** or **OpenAI**:
+
+| Role | Provider | Tested / Example Model | Purpose |
+| --- | --- | --- | --- |
+| **Voice calls** | Google Gemini / OpenAI | `gemini-4-live` (or OpenAI Realtime) | Bidirectional live call audio & Sakura Voice |
+| **Chat assistant** | Superlinked SIE | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | Streaming chat, tool calling & call summaries |
+| **Speech-to-text** | Superlinked SIE | `openai/whisper-large-v3-turbo`, `nvidia/parakeet-tdt-0.6b-v3` | Voice dictation in chat |
+| **Embedding model** | Superlinked SIE | `BAAI/bge-m3` | Semantic call search & PDF/Word RAG |
+
+## 5. PDF & Word (`.docx`) RAG + Semantic Search
+
+Upload `.pdf`, `.docx`, `.txt`, or `.md` files via **Chat `+` → Files** or **Library**. Dialo extracts text on-device, preserves the original filename, and indexes encrypted binary vectors (`call_search_index.enc`, `library_search_index.enc`, `tool_search_index.enc`).
+
+- `search_library(query, file_id?, path_prefix?, limit?)` — Hybrid semantic (`>= 0.55` cosine) + keyword search; supports direct `file_id` targeting.
+- `list_library_docs()` — Lists uploaded documents with `file_id`, size, revision, and index status.
+- `get_doc_outline(doc)` — Returns section headings and line ranges (`start_line`–`end_line`).
+- `read_library_doc(doc, start_line?, max_lines?)` — Reads bounded line slices.
+- `search_call_history(query, limit?)` — Hybrid semantic + keyword search over AI call notes, summaries, and transcripts.

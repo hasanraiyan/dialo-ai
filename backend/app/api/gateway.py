@@ -33,7 +33,6 @@ from app.gateway.service import (
     record_call_event,
     register_device,
     revoke_device,
-    set_device_offline,
     store_call_result,
     sync_device_readiness,
     to_call_job_status,
@@ -195,8 +194,9 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
         ws.app.state.gateway_hub = hub
 
     await ws.accept()
-    await hub.register(device.id, ws)
+    native_calls = ws.headers.get("x-dialo-call-modes") == "native"
     try:
+        await hub.register(device.id, ws, native_calls=native_calls)
         while True:
             msg = await ws.receive_json()
             if not isinstance(msg, dict):
@@ -209,8 +209,14 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
                 if isinstance(raw_data, dict):
                     hb = DeviceHeartbeatRequest.model_validate(raw_data)
                     async with database.sessions() as db:
-                        merged = await db.merge(device)
-                        _, pending = await sync_device_readiness(db, merged, hb, online=True)
+                        if not await hub.owns_socket(device.id, ws, db, renew=True):
+                            break
+                        current = await db.get(Device, device.id)
+                        if current is None:
+                            break
+                        _, pending = await sync_device_readiness(
+                            db, current, hb, online=True, native_calls=native_calls
+                        )
                     if pending:
                         await ws.send_json(
                             {
@@ -224,26 +230,30 @@ async def device_websocket_endpoint(ws: WebSocket) -> None:
                 if isinstance(raw_call_id, str) and isinstance(raw_data, dict):
                     ev = CallEventIn.model_validate(raw_data)
                     async with database.sessions() as db:
-                        merged = await db.merge(device)
-                        await record_call_event(db, merged, UUID(raw_call_id), ev)
+                        if not await hub.owns_socket(device.id, ws, db):
+                            break
+                        await record_call_event(db, device, UUID(raw_call_id), ev)
             elif msg_type == "call_result":
                 raw_call_id = msg.get("call_id")
                 raw_data = msg.get("data")
                 if isinstance(raw_call_id, str) and isinstance(raw_data, dict):
                     res = CallResultIn.model_validate(raw_data)
                     async with database.sessions() as db:
-                        merged = await db.merge(device)
-                        await store_call_result(db, merged, UUID(raw_call_id), res)
+                        if not await hub.owns_socket(device.id, ws, db):
+                            break
+                        await store_call_result(db, device, UUID(raw_call_id), res)
             elif msg_type == "rpc_response":
                 raw_req_id = msg.get("request_id")
                 if isinstance(raw_req_id, str):
-                    hub.resolve_request(device.id, raw_req_id, msg)
+                    async with database.sessions() as db:
+                        if not await hub.owns_socket(device.id, ws, db):
+                            break
+                        hub.resolve_request(device.id, raw_req_id, msg)
     except WebSocketDisconnect:
         pass
     finally:
-        hub.unregister(device.id, ws)
         async with database.sessions() as db:
-            await set_device_offline(db, device.id)
+            await hub.disconnect_socket(device.id, ws, db)
         if ws.client_state != WebSocketState.DISCONNECTED:
             with suppress(Exception):
                 await ws.close()

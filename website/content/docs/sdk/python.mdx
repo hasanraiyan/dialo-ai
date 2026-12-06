@@ -1,0 +1,64 @@
+---
+title: Python SDK (dialo)
+description: Sync (Dialo) and Async (AsyncDialo) Python clients with Pydantic models and webhook signature verification.
+---
+
+## Installation
+
+```bash
+python -m pip install ./sdk/python
+```
+
+Targets **Python 3.11+**. Exports `Dialo`, `AsyncDialo`, `DialoApiError`, `DialoTimeoutError`, `verify_webhook`, and Pydantic models (`Call`, `CallEvent`, `CallPage`, `Capabilities`, `Device`, `DeviceStatus`, `Sim`).
+
+## Sync Client (`Dialo`)
+
+```python
+import os
+from dialo import Dialo
+
+with Dialo(
+    api_key=os.environ["DIALO_API_KEY"],
+    base_url=os.environ["DIALO_API_ORIGIN"],
+) as client:
+    device = client.devices.list()[0]
+    call = client.calls.create(
+        to="+9198XXXXXXXX",
+        device_id=device.device_id,
+        mode="native",
+        idempotency_key="appointment-123",
+    )
+    completed = client.calls.wait(call.id)
+    print(completed.status)
+```
+
+## Async Client (`AsyncDialo`)
+
+```python
+import os
+from dialo import AsyncDialo
+
+async with AsyncDialo(
+    api_key=os.environ["DIALO_API_KEY"],
+    base_url=os.environ["DIALO_API_ORIGIN"],
+) as client:
+    async for call in client.calls.iterate(limit=20):
+        print(call.id, call.status)
+```
+
+## Webhook Verification (`verify_webhook`)
+
+Always verify the raw request body (`bytes`) against the `t=<timestamp>,v1=<hex>` signature header before parsing JSON:
+
+```python
+from dialo import verify_webhook
+
+ok = verify_webhook(
+    raw_body,          # bytes
+    signature_header,  # string header
+    webhook_secret,    # shared secret
+    tolerance=300,     # max timestamp drift in seconds
+)
+if not ok:
+    raise ValueError("Invalid Dialo webhook signature")
+```

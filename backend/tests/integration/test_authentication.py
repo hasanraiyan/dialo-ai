@@ -153,16 +153,7 @@ async def test_concurrent_registration_creates_one_user_and_calls_hook_once(serv
     assert linked.json()["email"] == "changed@example.test"
     assert len(hooks.created) == 1
     wallet = await first.get("/api/v1/wallet", headers=bearer(sessions[0]))
-    assert wallet.json() == {"available_microcredits": "15000000", "reserved_microcredits": "0"}
-    history = await second.get("/api/v1/credit-transactions", headers=bearer(browser))
-    assert [item["kind"] for item in history.json()["items"]] == ["starter"]
-    assert history.json()["items"][0]["amount_microcredits"] == "15000000"
-    assert history.headers["Cache-Control"] == "no-store"
-    another = await sign_in(first, google, uuid4().hex)
-    own_history = await first.get("/api/v1/credit-transactions", headers=bearer(another))
-    assert own_history.json()["items"][0]["id"] != history.json()["items"][0]["id"]
-    assert (await first.get("/api/v1/usage", headers=bearer(another))).json()["items"] == []
-    assert (await first.get("/api/v1/wallet")).status_code == 401
+    assert wallet.status_code == 404
 
 
 async def test_nonce_consumption_and_registration_rollback(services, google, auth_settings):
@@ -404,3 +395,198 @@ async def test_browser_cookie_csrf_and_logout(services, google):
     assert logged_out.status_code == 204 and "Max-Age=0" in logged_out.headers["Set-Cookie"]
     assert REFRESH_COOKIE not in first.cookies
     assert (await first.get("/api/v1/me", headers=bearer(rotated.json()))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_developer_key_voice_api(services, google):
+    client, _, _, _ = services
+    owner = bearer(await sign_in(client, google, "voice-developer-owner"))
+    outsider = bearer(await sign_in(client, google, "voice-developer-outsider"))
+
+    project = await client.post("/api/v1/projects", json={"name": "Voice"}, headers=owner)
+    assert project.status_code == 201, project.text
+    path = f"/api/v1/projects/{project.json()['id']}"
+    dev = await client.post(
+        "/api/v1/gateway/devices/register",
+        json={"name": "Test Android", "sims": [{"sim_id": "sim_001"}]},
+        headers=owner,
+    )
+    assert dev.status_code == 201, dev.text
+    device_id = dev.json()["device_id"]
+    hb = await client.post(
+        "/api/v1/gateway/device/heartbeat",
+        json={"default_dialer": True, "remote_calling_enabled": True},
+        headers={"X-Device-Token": dev.json()["device_token"]},
+    )
+    assert hb.status_code == 200, hb.text
+
+    grant = f"{path}/devices/{device_id}"
+    assert (await client.put(grant, headers=outsider)).status_code == 404
+    assert (await client.put(grant, headers=owner)).status_code == 204
+    key_payload = {
+        "name": "CI key",
+        "device_id": device_id,
+        "scopes": ["devices:read", "calls:create", "calls:read", "calls:control"],
+    }
+    issued = await client.post(f"{path}/api-keys", json=key_payload, headers=owner)
+    assert issued.status_code == 201, issued.text
+    assert issued.headers["cache-control"] == "no-store"
+    secret = issued.json()["secret"]
+    headers = {"Authorization": f"Bearer {secret}", "Idempotency-Key": "integration-call"}
+    assert (await client.get("/api/v1/devices", headers=owner)).status_code == 401
+    devices = await client.get("/api/v1/devices", headers=headers)
+    assert [device["device_id"] for device in devices.json()] == [device_id]
+    summary = await client.get(f"{path}/api-keys", headers=owner)
+    assert "secret" not in summary.json()[0] and summary.json()[0]["last_used_at"] is not None
+
+    request = {
+        "to": "+919876543210",
+        "device_id": device_id,
+        "sim_id": "sim_001",
+        "mode": "managed_ai",
+        "agent": {"instructions": "Confirm the appointment."},
+    }
+    created = await client.post("/api/v1/calls", json=request, headers=headers)
+    assert created.status_code == 202, created.text
+    call_id = created.json()["id"]
+    retry = await client.post("/api/v1/calls", json=request, headers=headers)
+    assert retry.json()["id"] == call_id
+    conflict = await client.post(
+        "/api/v1/calls", json={**request, "to": "+919876543211"}, headers=headers
+    )
+    assert conflict.status_code == 409
+    calls = await client.get("/api/v1/calls", headers=headers)
+    assert [call["id"] for call in calls.json()["calls"]] == [call_id]
+
+    other = await client.post("/api/v1/projects", json={"name": "Other"}, headers=owner)
+    other_path = f"/api/v1/projects/{other.json()['id']}"
+    assert (await client.put(f"{other_path}/devices/{device_id}", headers=owner)).status_code == 204
+    other_key = await client.post(f"{other_path}/api-keys", json=key_payload, headers=owner)
+    other_headers = {**headers, "Authorization": f"Bearer {other_key.json()['secret']}"}
+    assert (await client.get(f"/api/v1/calls/{call_id}", headers=other_headers)).status_code == 404
+    second_call = await client.post("/api/v1/calls", json=request, headers=other_headers)
+    assert second_call.status_code == 202 and second_call.json()["id"] != call_id
+
+    cancelled = await client.post(f"/api/v1/calls/{call_id}/cancel", headers=headers)
+    assert cancelled.json()["status"] == "cancelled"
+    assert (await client.get(f"/api/v1/calls/{call_id}/events", headers=headers)).json() == []
+    late_event = await client.post(
+        f"/api/v1/gateway/device/jobs/{call_id}/events",
+        json={
+            "seq": 1,
+            "event_type": "state_changed",
+            "status": "dialing",
+            "phone_state": "dialing",
+            "agent_state": "idle",
+        },
+        headers={"X-Device-Token": dev.json()["device_token"]},
+    )
+    assert late_event.status_code == 200 and late_event.json()["status"] == "cancelled"
+
+    key_path = f"{path}/api-keys/{issued.json()['id']}"
+    rotated = await client.post(f"{key_path}/rotate", headers=owner)
+    assert rotated.status_code == 201, rotated.text
+    assert (await client.get("/api/v1/devices", headers=headers)).status_code == 401
+    new_headers = {"Authorization": f"Bearer {rotated.json()['secret']}"}
+    res = await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)
+    assert res.status_code == 200
+    assert (await client.delete(grant, headers=owner)).status_code == 204
+    res = await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sandbox_and_transactional_webhook_delivery(services, google, monkeypatch):
+    from hmac import compare_digest
+    from hmac import digest as hmac_digest
+    from json import loads
+
+    from pydantic import SecretStr
+
+    from app.api import webhooks as webhook_api
+    from app.core.identifiers import new_uuid7
+    from app.gateway.models import CallJob, Device
+    from app.webhooks import delivery as worker
+    from app.webhooks.models import WebhookDelivery
+
+    client, _, database, _ = services
+    master = SecretStr("x" * 48)
+    monkeypatch.setattr(webhook_api, "_master", lambda request: master)
+
+    async def public_destination(url, **options):
+        return None
+
+    monkeypatch.setattr(webhook_api, "resolve_public_endpoint", public_destination)
+    user = bearer(await sign_in(client, google, "webhook-owner"))
+    outsider = bearer(await sign_in(client, google, "webhook-outsider"))
+    project = await client.post("/api/v1/projects", json={"name": "Webhooks"}, headers=user)
+    assert project.status_code == 201
+    project_id = UUID(project.json()["id"])
+    prefix = f"/api/v1/projects/{project_id}"
+    device = await client.post(
+        "/api/v1/gateway/devices/register", json={"name": "Android"}, headers=user
+    )
+    device_id = UUID(device.json()["device_id"])
+
+    sandbox_404 = await client.post(f"{prefix}/sandbox/calls", json={}, headers=outsider)
+    assert sandbox_404.status_code == 404
+    sandbox = await client.post(f"{prefix}/sandbox/calls", json={"scenario": "busy"}, headers=user)
+    assert sandbox.status_code == 201 and sandbox.json()["simulated"] is True
+    assert sandbox.json()["status"] == "recipient_busy"
+    assert (await client.get(f"{prefix}/calls", headers=user)).json() == []
+
+    created = await client.post(
+        f"{prefix}/webhooks", json={"url": "https://example.test/dialo"}, headers=user
+    )
+    assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
+    endpoint = created.json()
+    deliveries = f"{prefix}/webhooks/{endpoint['id']}/deliveries"
+    assert (await client.get(deliveries, headers=outsider)).status_code == 404
+    assert "secret" not in (await client.get(f"{prefix}/webhooks", headers=user)).json()[0]
+
+    async with database.sessions() as db:
+        registered = await db.get(Device, device_id)
+        assert registered is not None
+        owner_id = registered.user_id
+        job = CallJob(
+            call_id=new_uuid7(),
+            user_id=owner_id,
+            device_id=device_id,
+            project_id=project_id,
+            phone_number="+12025550123",
+            mode="native",
+            objective="",
+            status="accepted",
+            created_at=datetime.now(UTC),
+        )
+        db.add(job)
+        await db.commit()
+        job.status = "dialing"
+        await db.flush()
+        await db.rollback()
+    assert len((await client.get(deliveries, headers=user)).json()) == 1
+
+    sent = []
+
+    async def capture(url, raw, headers):
+        assert url == endpoint["url"]
+        timestamp, received = headers["X-Dialo-Signature"].split(",")
+        expected = hmac_digest(
+            endpoint["secret"].encode(), timestamp[2:].encode() + b"." + raw, "sha256"
+        ).hex()
+        assert compare_digest(received[3:], expected)
+        assert b"+12025550123" not in raw
+        sent.append((headers["X-Dialo-Delivery"], loads(raw)))
+        return len(sent) > 1
+
+    monkeypatch.setattr(worker, "post_endpoint", capture)
+    assert await worker.deliver_batch(database, master) == 1
+    first = (await client.get(deliveries, headers=user)).json()[0]
+    assert first["attempts"] == 1 and first["next_attempt_at"] is not None
+    async with database.sessions.begin() as db:
+        await db.execute(update(WebhookDelivery).values(next_attempt_at=datetime.now(UTC)))
+    assert await worker.deliver_batch(database, master) == 1
+    assert sent[0] == sent[1]
+    assert sent[0][1]["type"] == "call.accepted"
+    assert (await client.get(deliveries, headers=user)).json()[0]["delivered_at"] is not None

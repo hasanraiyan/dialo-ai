@@ -1,13 +1,16 @@
+import asyncio
 import base64
 import hashlib
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import User
 from app.auth.tokens import digest
@@ -18,6 +21,7 @@ from app.gateway.schemas import DeviceHeartbeatRequest, DeviceRegisterRequest, D
 from app.gateway.service import (
     DeviceConnectionHub,
     authenticate_device,
+    list_pending_jobs_for_device,
     register_device,
     sync_device_readiness,
 )
@@ -41,6 +45,7 @@ from app.mcp_server.tools import (
     tool_make_call,
     tool_schedule_call,
 )
+from app.telephony import service as telephony
 from tests.postgres_fixtures import alembic, isolated_url
 
 pytestmark = pytest.mark.postgres
@@ -71,7 +76,9 @@ async def mcp_db() -> AsyncIterator[Database]:
 
 
 @pytest.mark.asyncio
-async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
+async def test_mcp_oauth_and_nine_tools_postgres(
+    mcp_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with mcp_db.sessions() as session:
         user = User(
             id=new_uuid7(),
@@ -91,9 +98,7 @@ async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
                 name="Galaxy S25",
                 is_default=True,
                 sims=[
-                    DeviceSimInput(
-                        sim_id="sim_1", carrier="Jio", label="SIM 1", is_default=True
-                    )
+                    DeviceSimInput(sim_id="sim_1", carrier="Jio", label="SIM 1", is_default=True)
                 ],
             ),
         )
@@ -175,21 +180,37 @@ async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
         dev_status = await tool_get_device_status(session, user_id=user.id, scopes=scopes)
         assert dev_status["can_make_call"] is True
 
-        made = await tool_make_call(
-            session,
-            hub,
-            user_id=user.id,
-            client_id=dcr.client_id,
-            grant_id=grant_id,
-            scopes=scopes,
-            require_call_approval=False,
-            phone_number="+919876543210",
-            objective="Ask about appointment availability",
-            idempotency_key="idem_mcp_1",
-        )
+        # Both requests must reach the create path before either can insert.
+        barrier = asyncio.Barrier(2)
+        enforce_quota = telephony.enforce_daily_quota
+
+        async def synchronized_quota(db: AsyncSession, user_id: UUID, now: datetime) -> None:
+            await enforce_quota(db, user_id, now)
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+
+        async def create() -> dict[str, object]:
+            async with mcp_db.sessions() as request_db:
+                return await tool_make_call(
+                    request_db,
+                    hub,
+                    user_id=user.id,
+                    client_id=dcr.client_id,
+                    grant_id=grant_id,
+                    scopes=scopes,
+                    require_call_approval=False,
+                    phone_number="+919876543210",
+                    objective="Ask about appointment availability",
+                    idempotency_key="idem_mcp_1",
+                )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(telephony, "enforce_daily_quota", synchronized_quota)
+            made, concurrent_retry = await asyncio.gather(create(), create())
+
         assert made["status"] == "accepted"
         call_id = str(made["call_id"])
-        ws.send_json.assert_awaited()
+        assert concurrent_retry["call_id"] == call_id
+        ws.send_json.assert_awaited_once()
 
         # Idempotent retry returns same call_id
         retried = await tool_make_call(
@@ -243,6 +264,62 @@ async def test_mcp_oauth_and_nine_tools_postgres(mcp_db: Database) -> None:
             session, hub, user_id=user.id, scopes=scopes, call_id=call_id
         )
         assert cancelled["status"] == "cancelled"
+
+        async def native_call() -> dict[str, object]:
+            return await tool_make_call(
+                session,
+                hub,
+                user_id=user.id,
+                client_id=dcr.client_id,
+                grant_id=grant_id,
+                scopes=scopes,
+                require_call_approval=True,
+                phone_number="+919876543210",
+                mode="native",
+                sim_id="sim_1",
+                idempotency_key="native_mcp_1",
+            )
+
+        with pytest.raises(ValueError, match="native call support"):
+            await native_call()
+
+        await sync_device_readiness(
+            session,
+            dev,
+            DeviceHeartbeatRequest(default_dialer=True, remote_calling_enabled=True),
+        )
+        await hub.register(dev.id, ws, native_calls=True)
+        status = await tool_get_device_status(session, user_id=user.id, scopes=scopes, hub=hub)
+        assert status["supports_native_calls"] is True
+        assert status["can_make_call"] is False
+
+        ws.reset_mock()
+        native = await native_call()
+        assert native["status"] == "awaiting_approval"
+        native_id = UUID(str(native["call_id"]))
+        command = ws.send_json.await_args.args[0]
+        assert command["type"] == "approval_required"
+        assert command["call"]["mode"] == "native"
+        assert command["call"]["sim_id"] == "sim_1"
+
+        assert not await list_pending_jobs_for_device(session, dev.id)
+        pending = await list_pending_jobs_for_device(session, dev.id, native_calls=True)
+        assert [(job.call_id, job.mode, job.requires_approval) for job in pending] == [
+            (native_id, "native", True)
+        ]
+
+        legacy_ws = AsyncMock()
+        await hub.register(dev.id, legacy_ws)
+        assert not await hub.send_command(dev.id, command, require_native=True)
+        legacy_ws.send_json.assert_not_awaited()
+
+        await hub.register(dev.id, ws, native_calls=True)
+        cancelled = await tool_cancel_call(
+            session, hub, user_id=user.id, scopes=scopes, call_id=str(native_id)
+        )
+        assert cancelled["cancelled"] is True
+        assert ws.send_json.await_args.args[0]["type"] == "cancel_call"
+        assert not await list_pending_jobs_for_device(session, dev.id, native_calls=True)
 
         # 4. Revoke token and verify rejection
         await revoke_token_or_grant(session, token=refreshed.access_token)

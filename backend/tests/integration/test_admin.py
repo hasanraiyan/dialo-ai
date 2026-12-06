@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
@@ -55,11 +56,8 @@ class Control:
 
 @pytest.fixture(scope="module")
 def schema(integration_settings: Settings) -> Iterator[Settings]:
-    alembic(integration_settings, "downgrade", "base")
     alembic(integration_settings, "upgrade", "head")
     yield integration_settings
-    alembic(integration_settings, "downgrade", "base")
-    alembic(integration_settings, "upgrade", "head")
 
 
 @pytest_asyncio.fixture
@@ -78,17 +76,22 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
             original = dict(row.settings)
         accounts = []
         for role in ("user", "admin", "super_admin"):
+            now = datetime.now(UTC)
             async with database.sessions.begin() as db:
                 user = User(
                     google_issuer="https://accounts.google.com",
-                    google_subject_digest=uuid4().bytes,
+                    google_subject_digest=uuid4().bytes * 2,
                     role=role,
+                    created_at=now,
                 )
                 db.add(user)
                 await db.flush()
                 session = DeviceSession(
                     user_id=user.id,
                     client=Client.ANDROID,
+                    created_at=now,
+                    last_activity_at=now,
+                    expires_at=now + timedelta(days=7),
                 )
                 db.add(session)
                 await db.flush()

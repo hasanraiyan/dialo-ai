@@ -14,6 +14,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.identifiers import new_uuid7
@@ -87,6 +88,7 @@ class CallJob(Base):
             "max_duration_seconds >= 30 AND max_duration_seconds <= 300",
             name="ck_call_jobs_duration",
         ),
+        CheckConstraint("mode IN ('managed_ai', 'native')", name="ck_call_jobs_mode"),
         Index("ix_call_jobs_user_created", "user_id", "created_at"),
         Index("ix_call_jobs_device_status", "device_id", "status"),
         Index(
@@ -94,16 +96,28 @@ class CallJob(Base):
             "user_id",
             "idempotency_key",
             unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("project_id IS NULL AND idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "uq_call_jobs_project_idempotency",
+            "project_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("project_id IS NOT NULL AND idempotency_key IS NOT NULL"),
         ),
     )
 
     call_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid7)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     device_id: Mapped[UUID] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("developer_projects.id", ondelete="CASCADE")
+    )
+    request_fingerprint: Mapped[bytes | None] = mapped_column(LargeBinary)
     client_id: Mapped[str | None] = mapped_column(String(128))
     grant_id: Mapped[UUID | None] = mapped_column(Uuid)
     phone_number: Mapped[str] = mapped_column(String(32))
+    mode: Mapped[str] = mapped_column(String(16), server_default="managed_ai")
     objective: Mapped[str] = mapped_column(Text)
     instructions: Mapped[str] = mapped_column(Text, server_default="")
     language: Mapped[str] = mapped_column(String(64), server_default="")
@@ -169,3 +183,27 @@ class CallAuditLog(Base):
     action: Mapped[str] = mapped_column(String(64))
     detail_json: Mapped[str] = mapped_column(Text, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DeviceSocketLease(Base):
+    __tablename__ = "device_socket_leases"
+
+    device_id: Mapped[UUID] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True
+    )
+    lease_id: Mapped[UUID] = mapped_column(Uuid, unique=True)
+    owner_id: Mapped[UUID] = mapped_column(Uuid)
+    native_calls: Mapped[bool] = mapped_column(Boolean)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DeviceSocketCommand(Base):
+    __tablename__ = "device_socket_commands"
+    __table_args__ = (Index("ix_device_socket_commands_owner_id_id", "owner_id", "id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    device_id: Mapped[UUID] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
+    lease_id: Mapped[UUID] = mapped_column(Uuid)
+    owner_id: Mapped[UUID] = mapped_column(Uuid)
+    message: Mapped[dict[str, object]] = mapped_column(JSONB)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

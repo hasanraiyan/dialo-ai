@@ -27,9 +27,7 @@ class AuthBodyLimit:
         is_admin_body = method in {"POST", "PUT", "PATCH", "DELETE"} and path.startswith(
             "/api/v1/admin/"
         )
-        if scope["type"] == "http" and (
-            is_auth_body or is_account_deletion or is_admin_body
-        ):
+        if scope["type"] == "http" and (is_auth_body or is_account_deletion or is_admin_body):
             size = 0
 
             async def read() -> Message:

@@ -1,0 +1,310 @@
+# Dialo Full Documentation
+
+## Android Setup, SIE & Document RAG (/docs/android)
+
+Install the signed APK, grant permissions, pair the PC-free AI Audio Helper, configure Superlinked SIE + Gemini/OpenAI, and use PDF/Word RAG.
+
+## 1. Download & Install (`v0.1.1`)
+
+Download the signed Android release APK (`com.simaigateway.companion`, Android 8.0+ / API 26+) from GitHub Releases:
+
+- **Direct APK:** `https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.1/app-release.apk`
+- **Release Page:** [Dialo v0.1.1](https://github.com/hasanraiyan/dialo-ai/releases/tag/v0.1.1)
+
+Allow **Install unknown apps** from your browser or Files app if prompted, or install via ADB:
+
+```powershell
+adb install -r app-release.apk
+```
+
+## 2. Permissions & Default Phone App
+
+1. Open **Dialo → More (⋮) → Settings → Setup & Audio Helper**.
+2. Tap **Allow permissions** and grant **Phone & Call Logs**, **Contacts**, **Microphone**, and **Notifications**.
+3. Tap **Default phone app** and select **Dialo Phone** (`ROLE_DIALER`).
+
+## 3. PC-Free AI Audio Helper (Wireless Debugging)
+
+The AI Audio Helper runs locally on `127.0.0.1:8799` so the live AI can hear callers and speak into the carrier call path without a PC.
+
+1. Connect your phone to **Wi-Fi**.
+2. In **Setup & Audio Helper**, tap **Open About phone** → **Software information** → tap **Build number** 7 times to enable **Developer options**.
+3. Tap **Open Developer options** and turn **ON** **Wireless debugging**.
+4. Return to Dialo and tap **Pair** (this posts a **Dialo pairing** notification with an **Enter code** reply box).
+5. Tap **Wireless debugging → Pair device with pairing code** and **stay on that dialog**.
+6. Pull down the notification shade, tap **Enter code** on **Dialo pairing**, and submit the 6-digit code.
+7. Return to Dialo and tap **Start helper** until it displays:
+   `Running. AI call audio and recording are ready.`
+8. *(Optional)* Tap **Open Audio Lab** to view pairing/helper logs or test audio routing.
+
+### Device-Specific Audio Check (`Who the AI listens to`)
+
+Make **1–2 quick test AI calls** first. Android OEMs route downlink caller audio differently — if the other side's voice does not reach the AI, open **Settings → AI settings → Voice call options → Who the AI listens to** and switch between `Other person on call (default)` and `Alternate stream`.
+
+## 4. Superlinked SIE & Live Voice Models
+
+Open **Settings → AI settings**, turn **ON** **Enable Dialo AI**, and add **Superlinked SIE** (`https://api.superlinked.com/v1`) plus **Google Gemini** or **OpenAI**:
+
+| Role | Provider | Tested / Example Model | Purpose |
+| --- | --- | --- | --- |
+| **Voice calls** | Google Gemini / OpenAI | `gemini-4-live` (or OpenAI Realtime) | Bidirectional live call audio & Sakura Voice |
+| **Chat assistant** | Superlinked SIE | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | Streaming chat, tool calling & call summaries |
+| **Speech-to-text** | Superlinked SIE | `openai/whisper-large-v3-turbo`, `nvidia/parakeet-tdt-0.6b-v3` | Voice dictation in chat |
+| **Embedding model** | Superlinked SIE | `BAAI/bge-m3` | Semantic call search & PDF/Word RAG |
+
+## 5. PDF & Word (`.docx`) RAG + Semantic Search
+
+Upload `.pdf`, `.docx`, `.txt`, or `.md` files via **Chat `+` → Files** or **Library**. Dialo extracts text on-device, preserves the original filename, and indexes encrypted binary vectors (`call_search_index.enc`, `library_search_index.enc`, `tool_search_index.enc`).
+
+- `search_library(query, file_id?, path_prefix?, limit?)` — Hybrid semantic (`>= 0.55` cosine) + keyword search; supports direct `file_id` targeting.
+- `list_library_docs()` — Lists uploaded documents with `file_id`, size, revision, and index status.
+- `get_doc_outline(doc)` — Returns section headings and line ranges (`start_line`–`end_line`).
+- `read_library_doc(doc, start_line?, max_lines?)` — Reads bounded line slices.
+- `search_call_history(query, limit?)` — Hybrid semantic + keyword search over AI call notes, summaries, and transcripts.
+
+---
+
+## Dialo Documentation (/docs)
+
+AI-native Android dialer, Superlinked SIE assistant, PDF/Word RAG, OAuth 2.1 MCP server, and TypeScript & Python SDKs.
+
+Dialo replaces the system phone app (`ROLE_DIALER`) and turns an Android phone into a full AI telephony and personal assistant runtime — handling live carrier calls, Hinglish/multilingual voice conversations, on-device PDF/Word document RAG, and remote MCP & SDK automation without Twilio or SIP trunks.
+
+## Track 1: Agentic Businesses in India
+
+Dialo is built for real-world Indian business and personal workflows where communication happens over **phone calls, chat/voice follow-ups, and multilingual documents**:
+
+- **Phone-based vendor, credit & client follow-ups:** Uses your own Android phone & SIM card (`InCallService` + PC-free Audio Helper) to place and answer calls in Hinglish, Hindi, English, and other languages.
+- **Human-in-the-loop safety:** Remote calls require explicit device approval (`awaiting_approval`) with live audio monitoring and one-tap **human takeover**.
+- **Cross-lingual call memory (`search_call_history`):** Semantic vector search over call notes, summaries, and speaker-labelled transcripts.
+- **Multilingual PDF & Word RAG (`search_library`):** Extract and search `.pdf`, `.docx`, `.txt`, and `.md` files on-device with overlapping heading-aware chunks.
+
+## Quick Links
+
+- [Android Setup, Audio Helper & SIE Guide](/docs/android)
+- [MCP Server & OAuth 2.1 Reference](/docs/mcp)
+- [TypeScript (`@dialoai/sdk`) & Python (`dialo`) SDKs](/docs/sdk)
+- [Download Signed APK (`v0.1.1`)](/download)
+- [Watch Demo Walkthrough](/demo)
+
+---
+
+## MCP Server & OAuth 2.1 (/docs/mcp)
+
+Connect external AI agents (ChatGPT, Claude, custom MCP clients) to your Android phone over OAuth 2.1 and WebSocket RPC.
+
+Dialo exposes a `FastMCP` server at `/mcp` secured with **OAuth 2.1 + PKCE**. Your Android phone connects over a persistent WebSocket (`DeviceConnectionHub`), acting as the telephony and encrypted storage runtime.
+
+## Pure-Proxy Reads with Offline Fallback
+
+- **When your phone is online:** `search_call_history`, `get_call_result`, `get_call_transcript`, and `list_calls` query your phone's `CallRecords` and encrypted `CallSearchIndex` directly over WebSocket RPC (`request_device` / `rpc_response`).
+- **When your phone is offline:** The backend automatically falls back to the PostgreSQL mirror (`CallJob`, `CallResult`, `CallEvent`) for remote MCP calls.
+
+## Exposed MCP Tools
+
+| Tool | Scope | Purpose |
+| --- | --- | --- |
+| `list_devices` | `devices:read` | Discover authorized Android phones and SIMs |
+| `get_device_status` | `devices:read` | Check online status, call state, and AI/dialer readiness |
+| `make_call` | `calls:write` | Initiate an asynchronous AI-powered phone call |
+| `schedule_call` | `calls:write` | Schedule an AI call for a future ISO-8601 timestamp |
+| `get_call_status` | `calls:read` | Check live progress of a call by `call_id` |
+| `get_call_result` | `calls:read` | Retrieve structured outcome, summary, key findings, and action items |
+| `get_call_transcript` | `transcripts:read` | Retrieve paginated speaker-labelled transcript entries |
+| `cancel_call` | `calls:write` | Cancel a scheduled, queued, or active call |
+| `list_calls` | `calls:read` | List recent calls (from phone when online, cloud DB fallback) |
+| `search_call_history` | `calls:read` | Semantic + keyword search over saved call notes, summaries, and transcripts |
+
+## Enabling Remote Calling on Android
+
+1. Open **Dialo → More (⋮) → Settings → AI settings → Remote Calling & Cloud Account**.
+2. Sign in with Google and toggle **Enable Remote Calling** on.
+3. Verify the status reads `Gateway connected · Ready for MCP calls`.
+4. Add `https://<your-dialo-backend>/mcp` to your MCP client and complete the OAuth 2.1 approval flow.
+
+---
+
+## Dialo SDKs Overview (/docs/sdk)
+
+Official server-side TypeScript (@dialoai/sdk) and Python (dialo) clients for the Dialo Voice API.
+
+Dialo provides official typed SDKs for server-side **TypeScript / JavaScript** (`@dialoai/sdk`) and **Python** (`dialo`).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
+```bash
+npm install @dialoai/sdk
+```
+Targets **Node.js 20.3+**. Exported from `D:\dialo\sdk\typescript`.
+</Tab>
+<Tab value="Python">
+```bash
+python -m pip install ./sdk/python
+```
+Targets **Python 3.11+**. Includes both sync `Dialo` and async `AsyncDialo` clients, Pydantic models, and `verify_webhook`.
+</Tab>
+</Tabs>
+
+## Authentication & Base URL
+
+- Pass your scoped developer API key (`DIALO_API_KEY`) strictly on your server.
+- Pass `baseUrl` / `base_url` as your HTTPS server origin (or loopback `http://localhost` / `http://127.0.0.1` in local development). The SDK appends `/api/v1/...` automatically.
+
+## Reliability Guarantees
+
+- **Idempotent Call Creation:** `calls.create()` automatically generates a UUID `Idempotency-Key` header if you do not supply one, and retries safely on `429`, `502`, `503`, `504`, or transient network errors.
+- **Non-Retryable Control Calls:** `calls.cancel()` and `calls.hangup()` send a single request and surface structured `DialoApiError` responses immediately.
+- **Timeouts & Cancellation:** Every request enforces a timeout (default `10,000 ms` in TypeScript) and supports `AbortSignal`.
+
+---
+
+## Python SDK (dialo) (/docs/sdk/python)
+
+Sync (Dialo) and Async (AsyncDialo) Python clients with Pydantic models and webhook signature verification.
+
+## Installation
+
+```bash
+python -m pip install ./sdk/python
+```
+
+Targets **Python 3.11+**. Exports `Dialo`, `AsyncDialo`, `DialoApiError`, `DialoTimeoutError`, `verify_webhook`, and Pydantic models (`Call`, `CallEvent`, `CallPage`, `Capabilities`, `Device`, `DeviceStatus`, `Sim`).
+
+## Sync Client (`Dialo`)
+
+```python
+import os
+from dialo import Dialo
+
+with Dialo(
+    api_key=os.environ["DIALO_API_KEY"],
+    base_url=os.environ["DIALO_API_ORIGIN"],
+) as client:
+    device = client.devices.list()[0]
+    call = client.calls.create(
+        to="+9198XXXXXXXX",
+        device_id=device.device_id,
+        mode="native",
+        idempotency_key="appointment-123",
+    )
+    completed = client.calls.wait(call.id)
+    print(completed.status)
+```
+
+## Async Client (`AsyncDialo`)
+
+```python
+import os
+from dialo import AsyncDialo
+
+async with AsyncDialo(
+    api_key=os.environ["DIALO_API_KEY"],
+    base_url=os.environ["DIALO_API_ORIGIN"],
+) as client:
+    async for call in client.calls.iterate(limit=20):
+        print(call.id, call.status)
+```
+
+## Webhook Verification (`verify_webhook`)
+
+Always verify the raw request body (`bytes`) against the `t=<timestamp>,v1=<hex>` signature header before parsing JSON:
+
+```python
+from dialo import verify_webhook
+
+ok = verify_webhook(
+    raw_body,          # bytes
+    signature_header,  # string header
+    webhook_secret,    # shared secret
+    tolerance=300,     # max timestamp drift in seconds
+)
+if not ok:
+    raise ValueError("Invalid Dialo webhook signature")
+```
+
+---
+
+## TypeScript SDK (@dialoai/sdk) (/docs/sdk/typescript)
+
+Typed Node.js client for devices, calls, cursor pagination, polling, and structured error handling.
+
+## Installation
+
+```bash
+npm install @dialoai/sdk
+```
+
+Requires **Node.js 20.3.0** or later.
+
+## Initialization
+
+```ts
+import { Dialo, DialoApiError, DialoTimeoutError } from "@dialoai/sdk";
+
+const dialo = new Dialo({
+  apiKey: process.env.DIALO_API_KEY!,
+  baseUrl: process.env.DIALO_API_ORIGIN!,
+  timeoutMs: 10_000, // optional (1..2,147,483,647 ms)
+  maxRetries: 2,     // optional (0..5)
+});
+```
+
+## Quickstart
+
+```ts
+const [device] = await dialo.devices.list();
+if (!device) throw new Error("No device granted to this key");
+
+const call = await dialo.calls.create(
+  {
+    to: "+9198XXXXXXXX",
+    device_id: device.device_id,
+    mode: "native",
+  },
+  { idempotencyKey: "appointment-123" },
+);
+
+const completed = await dialo.calls.wait(call.id, {
+  timeoutMs: 300_000,
+  pollIntervalMs: 1_000,
+});
+console.log(completed.status);
+```
+
+## Devices API (`dialo.devices`)
+
+- `dialo.devices.list(options?)` — List all authorized devices (`Device[]`).
+- `dialo.devices.get(deviceId, options?)` — Get details for one device.
+- `dialo.devices.status(deviceId, options?)` — Get live online/call status.
+- `dialo.devices.capabilities(deviceId, options?)` — Inspect device capabilities.
+- `dialo.devices.sims(deviceId, options?)` — List SIM cards on the device.
+
+## Calls API (`dialo.calls`)
+
+- `dialo.calls.create(input, { idempotencyKey?, signal? })` — Place a call. Auto-generates `Idempotency-Key` if omitted.
+- `dialo.calls.get(callId, options?)` — Fetch a call snapshot (`Call`).
+- `dialo.calls.list({ before?, limit?, signal? })` — Fetch one cursor page (`CallPage`).
+- `dialo.calls.iterate({ before?, limit?, signal? })` — `AsyncGenerator<Call>` walking all accessible pages.
+- `dialo.calls.events(callId, { after?, limit?, signal? })` — Fetch lifecycle events (`CallEvent[]`).
+- `dialo.calls.cancel(callId, options?)` — Cancel a queued/scheduled call (single attempt).
+- `dialo.calls.hangup(callId, options?)` — Hang up an active call (single attempt).
+- `dialo.calls.wait(callId, { timeoutMs?, pollIntervalMs?, signal? })` — Poll until `call.terminal` is `true`.
+
+## Error Handling
+
+```ts
+try {
+  await dialo.calls.hangup(call.id);
+} catch (err) {
+  if (err instanceof DialoTimeoutError) {
+    console.error("Request or wait() timed out");
+  } else if (err instanceof DialoApiError) {
+    console.error(err.status, err.code, err.requestId, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+---
+

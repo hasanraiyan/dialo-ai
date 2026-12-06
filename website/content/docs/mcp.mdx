@@ -1,0 +1,33 @@
+---
+title: MCP Server & OAuth 2.1
+description: Connect external AI agents (ChatGPT, Claude, custom MCP clients) to your Android phone over OAuth 2.1 and WebSocket RPC.
+---
+
+Dialo exposes a `FastMCP` server at `/mcp` secured with **OAuth 2.1 + PKCE**. Your Android phone connects over a persistent WebSocket (`DeviceConnectionHub`), acting as the telephony and encrypted storage runtime.
+
+## Pure-Proxy Reads with Offline Fallback
+
+- **When your phone is online:** `search_call_history`, `get_call_result`, `get_call_transcript`, and `list_calls` query your phone's `CallRecords` and encrypted `CallSearchIndex` directly over WebSocket RPC (`request_device` / `rpc_response`).
+- **When your phone is offline:** The backend automatically falls back to the PostgreSQL mirror (`CallJob`, `CallResult`, `CallEvent`) for remote MCP calls.
+
+## Exposed MCP Tools
+
+| Tool | Scope | Purpose |
+| --- | --- | --- |
+| `list_devices` | `devices:read` | Discover authorized Android phones and SIMs |
+| `get_device_status` | `devices:read` | Check online status, call state, and AI/dialer readiness |
+| `make_call` | `calls:write` | Initiate an asynchronous AI-powered phone call |
+| `schedule_call` | `calls:write` | Schedule an AI call for a future ISO-8601 timestamp |
+| `get_call_status` | `calls:read` | Check live progress of a call by `call_id` |
+| `get_call_result` | `calls:read` | Retrieve structured outcome, summary, key findings, and action items |
+| `get_call_transcript` | `transcripts:read` | Retrieve paginated speaker-labelled transcript entries |
+| `cancel_call` | `calls:write` | Cancel a scheduled, queued, or active call |
+| `list_calls` | `calls:read` | List recent calls (from phone when online, cloud DB fallback) |
+| `search_call_history` | `calls:read` | Semantic + keyword search over saved call notes, summaries, and transcripts |
+
+## Enabling Remote Calling on Android
+
+1. Open **Dialo → More (⋮) → Settings → AI settings → Remote Calling & Cloud Account**.
+2. Sign in with Google and toggle **Enable Remote Calling** on.
+3. Verify the status reads `Gateway connected · Ready for MCP calls`.
+4. Add `https://<your-dialo-backend>/mcp` to your MCP client and complete the OAuth 2.1 approval flow.

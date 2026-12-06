@@ -2,6 +2,20 @@ package com.simaigateway.companion.dialer.remote
 
 import org.json.JSONObject
 
+enum class RemoteCallMode(val wireName: String) {
+    MANAGED_AI("managed_ai"),
+    NATIVE("native"),
+    UNSUPPORTED("unsupported");
+
+    companion object {
+        fun fromWire(value: String): RemoteCallMode = when (value) {
+            "", "managed_ai" -> MANAGED_AI
+            "native" -> NATIVE
+            else -> UNSUPPORTED
+        }
+    }
+}
+
 /**
  * Structured request for a remotely or locally armed AI-powered outgoing call.
  * Replaces the unstructured `armedIntent` string in [com.simaigateway.companion.dialer.AiCallSession].
@@ -23,6 +37,7 @@ data class RemoteCallRequest(
     val expiresAtMs: Long = createdAtMs + RemoteCallPolicy.DEFAULT_QUEUE_EXPIRY_SECONDS * 1000L,
     val requiresApproval: Boolean = false,
     val isRemote: Boolean = true,
+    val mode: RemoteCallMode = RemoteCallMode.MANAGED_AI,
 ) {
     fun clampedDurationSeconds(): Int = RemoteCallPolicy.clampDurationSeconds(maxDurationSeconds)
 
@@ -55,6 +70,7 @@ data class RemoteCallRequest(
         .put("expires_at_ms", expiresAtMs)
         .put("requires_approval", requiresApproval)
         .put("is_remote", isRemote)
+        .put("mode", mode.wireName)
 
     companion object {
         fun fromJson(o: JSONObject): RemoteCallRequest {
@@ -71,7 +87,7 @@ data class RemoteCallRequest(
                 ),
                 ifBusy = BusyPolicy.fromWire(o.optString("if_busy")),
                 deviceId = o.optString("device_id"),
-                simId = o.optString("sim_id"),
+                simId = if (o.isNull("sim_id")) "" else o.optString("sim_id"),
                 idempotencyKey = o.optString("idempotency_key").takeIf { it.isNotBlank() && it != "null" },
                 clientId = o.optString("client_id"),
                 grantId = o.optString("grant_id"),
@@ -79,6 +95,7 @@ data class RemoteCallRequest(
                 expiresAtMs = o.optLong("expires_at_ms", defaultExpires),
                 requiresApproval = o.optBoolean("requires_approval", false),
                 isRemote = o.optBoolean("is_remote", true),
+                mode = RemoteCallMode.fromWire(o.optString("mode", "")),
             )
         }
     }

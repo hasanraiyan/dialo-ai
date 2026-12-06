@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.identifiers import new_uuid7
 from app.db.session import Database
+from app.gateway.commands import call_command
 from app.gateway.models import CallAuditLog, CallJob, CallResult, Device
+from app.gateway.routing import reap_expired_routes
 from app.gateway.service import DeviceConnectionHub
 
 _logger = logging.getLogger(__name__)
@@ -133,34 +135,17 @@ async def run_scheduler_tick(
             stats.marked_uncertain += 1
 
     # 4. Purge expired CallResult rows (24h default retention policy)
-    purge_result = await db.execute(
-        delete(CallResult).where(CallResult.retention_expires_at <= ts)
-    )
+    purge_result = await db.execute(delete(CallResult).where(CallResult.retention_expires_at <= ts))
     stats.purged_results = int(purge_result.rowcount or 0)  # type: ignore[attr-defined]
 
     await db.commit()
 
     # Push newly due jobs to online WebSocket devices after commit
     for job, device in to_push:
-        if hub.is_connected(device.id):
-            await hub.send_command(
-                device.id,
-                {
-                    "type": "execute_call",
-                    "call": {
-                        "call_id": str(job.call_id),
-                        "phone_number": job.phone_number,
-                        "objective": job.objective,
-                        "instructions": job.instructions,
-                        "language": job.language,
-                        "max_duration_seconds": job.max_duration_seconds,
-                        "if_busy": job.if_busy,
-                        "sim_id": job.sim_id,
-                        "idempotency_key": job.idempotency_key,
-                    },
-                },
-            )
+        await hub.send_command(device.id, call_command(job), require_native=job.mode == "native")
 
+    await reap_expired_routes(db, ts)
+    await db.commit()
     return stats
 
 

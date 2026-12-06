@@ -6,7 +6,7 @@ from secrets import token_urlsafe
 from uuid import UUID, uuid4
 
 from fastapi import WebSocket
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.tokens import digest
@@ -66,19 +66,25 @@ class DeviceConnectionHub:
     """In-memory WebSocket connection registry for online Android devices."""
 
     def __init__(self) -> None:
+        self._native_connections: set[WebSocket] = set()
         self._connections: dict[UUID, WebSocket] = {}
         self._pending_requests: dict[UUID, dict[str, asyncio.Future[dict[str, object]]]] = {}
 
-    async def register(self, device_id: UUID, ws: WebSocket) -> None:
+    async def register(self, device_id: UUID, ws: WebSocket, *, native_calls: bool = False) -> None:
         previous = self._connections.get(device_id)
         if previous is not None and previous is not ws:
             try:
                 await previous.close(code=1000)
             except Exception:
                 _logger.debug("gateway_ws_close_previous_failed", exc_info=True)
+        if previous is not None:
+            self._native_connections.discard(previous)
         self._connections[device_id] = ws
+        if native_calls:
+            self._native_connections.add(ws)
 
     def unregister(self, device_id: UUID, ws: WebSocket) -> None:
+        self._native_connections.discard(ws)
         if self._connections.get(device_id) is ws:
             self._connections.pop(device_id, None)
             pending = self._pending_requests.pop(device_id, None)
@@ -90,21 +96,44 @@ class DeviceConnectionHub:
     def is_connected(self, device_id: UUID) -> bool:
         return device_id in self._connections
 
-    async def send_command(self, device_id: UUID, message: dict[str, object]) -> bool:
+    def supports_native_calls(self, device_id: UUID) -> bool:
         ws = self._connections.get(device_id)
-        if ws is None:
+        return ws is not None and ws in self._native_connections
+
+    async def native_available(self, device_id: UUID, db: AsyncSession | None = None) -> bool:
+        return self.supports_native_calls(device_id)
+
+    async def owns_socket(
+        self, device_id: UUID, ws: WebSocket, db: AsyncSession, *, renew: bool = False
+    ) -> bool:
+        return self._connections.get(device_id) is ws
+
+    async def disconnect_socket(self, device_id: UUID, ws: WebSocket, db: AsyncSession) -> None:
+        active = self._connections.get(device_id) is ws
+        self.unregister(device_id, ws)
+        if active:
+            await set_device_offline(db, device_id)
+
+    async def send_command(
+        self, device_id: UUID, message: dict[str, object], *, require_native: bool = False
+    ) -> bool:
+        return await self._send_local(device_id, message, require_native=require_native)
+
+    async def _send_local(
+        self, device_id: UUID, message: dict[str, object], *, require_native: bool = False
+    ) -> bool:
+        ws = self._connections.get(device_id)
+        if ws is None or (require_native and ws not in self._native_connections):
             return False
         try:
             await ws.send_json(message)
             return True
         except Exception:
             _logger.warning("gateway_ws_send_failed", extra={"device_id": str(device_id)})
-            self._connections.pop(device_id, None)
+            self.unregister(device_id, ws)
             return False
 
-    def resolve_request(
-        self, device_id: UUID, request_id: str, payload: dict[str, object]
-    ) -> bool:
+    def resolve_request(self, device_id: UUID, request_id: str, payload: dict[str, object]) -> bool:
         pending = self._pending_requests.get(device_id)
         if not pending:
             return False
@@ -129,17 +158,17 @@ class DeviceConnectionHub:
         bucket = self._pending_requests.setdefault(device_id, {})
         bucket[request_id] = fut
         try:
-            sent = await self.send_command(device_id, {**message, "request_id": request_id})
+            sent = await self._send_local(device_id, {**message, "request_id": request_id})
             if not sent:
                 return None
             return await asyncio.wait_for(fut, timeout=timeout_seconds)
-        except (asyncio.TimeoutError, ConnectionError):
+        except (TimeoutError, ConnectionError):
             return None
         finally:
-            bucket = self._pending_requests.get(device_id)
-            if bucket is not None:
-                bucket.pop(request_id, None)
-                if not bucket:
+            pending = self._pending_requests.get(device_id)
+            if pending is not None:
+                pending.pop(request_id, None)
+                if not pending:
                     self._pending_requests.pop(device_id, None)
 
 
@@ -266,6 +295,7 @@ async def sync_device_readiness(
     payload: DeviceHeartbeatRequest,
     *,
     online: bool = True,
+    native_calls: bool = False,
 ) -> tuple[Device, list[PendingCallJobOut]]:
     now = _utcnow()
     device.online = online
@@ -284,7 +314,7 @@ async def sync_device_readiness(
     if payload.sims is not None:
         await _replace_sims(db, device.id, payload.sims)
 
-    pending = await list_pending_jobs_for_device(db, device.id, now=now)
+    pending = await list_pending_jobs_for_device(db, device.id, now=now, native_calls=native_calls)
     await db.commit()
     return device, pending
 
@@ -298,7 +328,11 @@ async def set_device_offline(db: AsyncSession, device_id: UUID) -> None:
 
 
 async def list_pending_jobs_for_device(
-    db: AsyncSession, device_id: UUID, *, now: datetime | None = None
+    db: AsyncSession,
+    device_id: UUID,
+    *,
+    now: datetime | None = None,
+    native_calls: bool = False,
 ) -> list[PendingCallJobOut]:
     ts = now or _utcnow()
     rows = (
@@ -320,8 +354,11 @@ async def list_pending_jobs_for_device(
             job.ended_at = ts
             job.failure_code = "expired_before_dispatch"
             continue
+        if job.mode == "native" and not native_calls:
+            continue
         out.append(
             PendingCallJobOut(
+                mode=job.mode,
                 call_id=job.call_id,
                 phone_number=job.phone_number,
                 objective=job.objective,
@@ -330,8 +367,11 @@ async def list_pending_jobs_for_device(
                 max_duration_seconds=job.max_duration_seconds,
                 if_busy=job.if_busy,
                 sim_id=job.sim_id,
-                idempotency_key=job.idempotency_key,
+                idempotency_key=str(job.call_id) if job.project_id else job.idempotency_key,
                 expires_at=job.expires_at,
+                expires_at_ms=(
+                    int(job.expires_at.timestamp() * 1000) if job.expires_at is not None else None
+                ),
                 requires_approval=job.status == "awaiting_approval",
             )
         )
@@ -342,10 +382,17 @@ async def record_call_event(
     db: AsyncSession, device: Device, call_id: UUID, payload: CallEventIn
 ) -> CallJob | None:
     job = await db.scalar(
-        select(CallJob).where(CallJob.call_id == call_id, CallJob.device_id == device.id)
+        select(CallJob)
+        .where(CallJob.call_id == call_id, CallJob.device_id == device.id)
+        .with_for_update()
     )
     if job is None:
         return None
+    if (job.project_id is not None or job.mode == "native") and job.status in {
+        "cancelled",
+        "expired",
+    }:
+        return job
     now = _utcnow()
     db.add(
         CallEvent(
@@ -419,14 +466,17 @@ async def store_call_result(
     return row
 
 
-async def list_user_devices(db: AsyncSession, user_id: UUID) -> list[DeviceSummaryOut]:
-    devices = (
-        await db.scalars(
-            select(Device)
-            .where(Device.user_id == user_id, Device.revoked_at.is_(None))
-            .order_by(Device.is_default.desc(), Device.created_at.asc())
-        )
-    ).all()
+async def list_user_devices(
+    db: AsyncSession, user_id: UUID, *, allowed_ids: Select[tuple[UUID]] | None = None
+) -> list[DeviceSummaryOut]:
+    query = (
+        select(Device)
+        .where(Device.user_id == user_id, Device.revoked_at.is_(None))
+        .order_by(Device.is_default.desc(), Device.created_at.asc())
+    )
+    if allowed_ids is not None:
+        query = query.where(Device.id.in_(allowed_ids))
+    devices = (await db.scalars(query)).all()
     if not devices:
         return []
     device_ids = [d.id for d in devices]

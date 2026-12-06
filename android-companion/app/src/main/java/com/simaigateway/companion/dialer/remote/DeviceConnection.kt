@@ -313,6 +313,7 @@ object DeviceConnection {
         val req = Request.Builder()
             .url(wsUrl)
             .header("x-device-token", deviceToken)
+            .header("x-dialo-call-modes", "native")
             .build()
 
         val done = CompletableDeferred<Unit>()
@@ -324,7 +325,7 @@ object DeviceConnection {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleGatewayMessage(app, dispatcher, text)
+                if (activeWs === webSocket) handleGatewayMessage(app, dispatcher, text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

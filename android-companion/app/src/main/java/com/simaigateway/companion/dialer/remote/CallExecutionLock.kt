@@ -1,12 +1,13 @@
 package com.simaigateway.companion.dialer.remote
 
 /**
- * Exclusive per-device execution lock for remotely or locally executed AI calls.
- * Enforces the V1 rule: at most one remotely executed AI telephone call per device at a time.
+ * Exclusive per-device execution lock for remotely executed calls and local AI calls.
+ * Enforces the V1 rule: at most one remotely executed telephone call per device at a time.
  */
 object CallExecutionLock {
     enum class OwnerType {
         REMOTE_AI,
+        REMOTE_NATIVE,
         LOCAL_AI,
     }
 

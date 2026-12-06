@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import Home, { metadata as homeMetadata } from "@/app/(public)/page";
 import Cloud from "@/app/(public)/cloud/page";
-import Docs from "@/app/(public)/docs/page";
 import Download from "@/app/(public)/download/page";
 import Features from "@/app/(public)/features/page";
 import Privacy from "@/app/(public)/privacy/page";
@@ -14,7 +13,6 @@ describe("public website", () => {
   it.each([
     [Home, /android assistant and sim dialer/i],
     [Cloud, "Cloud and BYOK"],
-    [Docs, "Documentation"],
     [Download, "Android download"],
     [Features, "Features"],
     [Privacy, "Privacy policy draft"],
@@ -31,9 +29,11 @@ describe("public website", () => {
     unmount();
 
     render(<Download />);
-    expect(screen.getByText(/download link is pending verification/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: /Download app-release\.apk/i })).toHaveAttribute(
+      "href",
+      "https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.1/app-release.apk",
+    );
     expect(screen.getByText(/no planned release/i)).toBeVisible();
-    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it.each([Privacy, Terms])("marks legal copy for owner review", (Page) => {

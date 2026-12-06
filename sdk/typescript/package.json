@@ -1,0 +1,32 @@
+{
+  "name": "@dialoai/sdk",
+  "version": "0.1.0",
+  "description": "Typed server-side JavaScript and TypeScript client for the Dialo Voice API",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hasanraiyan/dialo-ai.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://github.com/hasanraiyan/dialo-ai/tree/main/sdk/typescript",
+  "bugs": "https://github.com/hasanraiyan/dialo-ai/issues",
+  "type": "module",
+  "engines": { "node": ">=20.3.0" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.15.0"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.10.1",
+    "typescript": "5.9.3"
+  }
+}

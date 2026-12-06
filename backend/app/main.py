@@ -14,9 +14,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api.admin import config_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.developer import router as developer_router
 from app.api.gateway import router as gateway_router
 from app.api.health import router
 from app.api.oauth import router as oauth_router
+from app.api.voice import router as voice_router
+from app.api.webhooks import router as webhook_router
 from app.auth.accounts import AccountHooks
 from app.auth.google import GoogleVerifier
 from app.auth.http import AuthBodyLimit, identity_unavailable, invalid_credential
@@ -28,9 +31,10 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.errors import handle_http_error, handle_policy_unavailable, handle_validation_error
 from app.core.middleware import RequestMiddleware
 from app.db.session import Database
+from app.gateway.routing import PostgresDeviceConnectionHub
 from app.gateway.scheduler import scheduler_loop
-from app.gateway.service import DeviceConnectionHub
 from app.mcp_server.server import create_mcp_server
+from app.webhooks.delivery import run_delivery
 
 _logger = logging.getLogger(__name__)
 
@@ -55,7 +59,7 @@ def create_app(
     if config.environment == "production" and config.auth is None:
         raise ConfigurationError("DIALO_AUTH configuration is required for the production API.")
 
-    hub = DeviceConnectionHub()
+    hub = PostgresDeviceConnectionHub(lambda: cast(Database, app.state.database))
     issuer_url = config.auth.jwt_issuer if config.auth is not None else "https://api.dialo.local"
     mcp_server = create_mcp_server(
         get_database=lambda: cast(Database, app.state.database),
@@ -73,11 +77,15 @@ def create_app(
             raise
         app.state.database = database
         app.state.auth = None
+        delivery_task = asyncio.create_task(hub.run())
+        webhook_task = (
+            asyncio.create_task(run_delivery(database, config.webhook_signing_key))
+            if config.webhook_signing_key is not None and config.environment != "test"
+            else None
+        )
         scheduler_task: asyncio.Task[None] | None = None
         if config.environment != "test":
-            scheduler_task = asyncio.create_task(
-                scheduler_loop(database, app.state.gateway_hub)
-            )
+            scheduler_task = asyncio.create_task(scheduler_loop(database, app.state.gateway_hub))
 
         mcp_ready = asyncio.Event()
 
@@ -111,6 +119,13 @@ def create_app(
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await scheduler_task
+            if webhook_task is not None:
+                webhook_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await webhook_task
+            delivery_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await delivery_task
             await database.close()
 
     app = FastAPI(
@@ -153,7 +168,10 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(config_router)
+    app.include_router(developer_router)
     app.include_router(gateway_router)
     app.include_router(oauth_router)
+    app.include_router(voice_router)
+    app.include_router(webhook_router)
     app.mount("/mcp", mcp_app)
     return app
