@@ -3,19 +3,19 @@ import { BookOpen, Cloud, Download, ShieldCheck, Sparkles } from "lucide-react";
 import { PublicPage, Section, TextLink, REPOSITORY_URL } from "@/components/public-page";
 import { publicMetadata } from "@/lib/public-metadata";
 
-const APK_RELEASE_PAGE = `${REPOSITORY_URL}/releases/tag/v0.1.4`;
-const APK_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download/v0.1.4/app-release.apk`;
+const APK_RELEASE_PAGE = `${REPOSITORY_URL}/releases/tag/v0.1.5`;
+const APK_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download/v0.1.5/app-release.apk`;
 const SETUP_GUIDE_URL = `${REPOSITORY_URL}/blob/main/SETUP.md`;
 
 const title = "Android download";
-const description = "Download the signed Dialo Android APK (v0.1.4) and follow the setup guide.";
+const description = "Download the signed Dialo Android APK (v0.1.5) and follow the setup guide.";
 
 export const metadata = publicMetadata("/download", title, description);
 
 export default function Page() {
   return (
     <PublicPage title={title} description={description}>
-      <Section title="Download Dialo v0.1.4 (Signed Android APK)" icon={Download}>
+      <Section title="Download Dialo v0.1.5 (Signed Android APK)" icon={Download}>
         <span className="mb-4 block">
           Download the signed release APK (<code>com.simaigateway.companion</code>, Android 8.0+ / API 26+) directly from GitHub Releases:
         </span>
@@ -25,7 +25,7 @@ export default function Page() {
             className="inline-flex items-center gap-2 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
           >
             <Download className="h-4 w-4" />
-            Download app-release.apk (v0.1.4)
+            Download app-release.apk (v0.1.5)
           </a>
           <a
             href={APK_RELEASE_PAGE}
