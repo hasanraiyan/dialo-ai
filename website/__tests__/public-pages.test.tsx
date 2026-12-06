@@ -31,7 +31,7 @@ describe("public website", () => {
     render(<Download />);
     expect(screen.getByRole("link", { name: /Download app-release\.apk/i })).toHaveAttribute(
       "href",
-      "https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.1/app-release.apk",
+      "https://github.com/hasanraiyan/dialo-ai/releases/download/v0.1.2/app-release.apk",
     );
     expect(screen.getByText(/no planned release/i)).toBeVisible();
   });
