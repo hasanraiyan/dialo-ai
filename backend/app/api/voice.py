@@ -114,7 +114,8 @@ class AgentInput(BaseModel):
 class CallInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    to: Annotated[str, StringConstraints(pattern=r"^\+[1-9][0-9]{3,14}$")]
+    # Accept E.164 international numbers (+...) and 3-15 digit local/carrier shortcodes (e.g. 1991).
+    to: Annotated[str, StringConstraints(pattern=r"^(\+[1-9][0-9]{3,14}|[1-9][0-9]{2,14})$")]
     device_id: UUID
     sim_id: str | None = Field(default=None, min_length=1, max_length=120)
     mode: Literal["native", "managed_ai"] = "native"

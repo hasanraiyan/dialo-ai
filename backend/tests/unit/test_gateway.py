@@ -145,3 +145,18 @@ def test_gateway_routes_require_authentication() -> None:
             ).status_code
             == 401
         )
+
+
+def test_call_input_accepts_e164_and_shortcodes() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.api.voice import CallInput
+
+    device_id = new_uuid7()
+    assert CallInput(to="+919876543210", device_id=device_id).to == "+919876543210"
+    assert CallInput(to="1991", device_id=device_id).to == "1991"
+    with pytest.raises(ValidationError):
+        CallInput(to="12", device_id=device_id)
+    with pytest.raises(ValidationError):
+        CallInput(to="abc", device_id=device_id)
