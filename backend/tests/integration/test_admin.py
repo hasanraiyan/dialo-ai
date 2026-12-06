@@ -95,7 +95,7 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
                 )
                 db.add(session)
                 await db.flush()
-                token = tokens.access(user.id, session.id)
+                token = tokens.access(user.id, session.id, now + timedelta(minutes=15))
                 accounts.append(Account(user.id, {"Authorization": f"Bearer {token}"}))
         yield Control(client, database, *accounts)
         async with database.sessions.begin() as db:
