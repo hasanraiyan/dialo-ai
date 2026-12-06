@@ -374,9 +374,7 @@ async def tool_search_call_history(
         return {"source": "cloud_keyword_fallback", "query": clean, "hits": []}
 
     job_ids = [j.call_id for j in jobs]
-    results = (
-        await db.scalars(select(CallResult).where(CallResult.call_id.in_(job_ids)))
-    ).all()
+    results = (await db.scalars(select(CallResult).where(CallResult.call_id.in_(job_ids)))).all()
     result_by_id = {r.call_id: r for r in results}
 
     events = (
@@ -390,14 +388,16 @@ async def tool_search_call_history(
     for ev in events:
         try:
             payload = json.loads(ev.payload_json)
-            speaker = payload.get("speaker", "")
-            text = payload.get("text", "")
-            if text:
-                transcripts_by_id.setdefault(ev.call_id, []).append(
-                    f"{speaker}: {text}" if speaker else text
-                )
-        except Exception:
+        except json.JSONDecodeError:
             continue
+        if not isinstance(payload, dict):
+            continue
+        speaker = payload.get("speaker", "")
+        text = payload.get("text", "")
+        if text:
+            transcripts_by_id.setdefault(ev.call_id, []).append(
+                f"{speaker}: {text}" if speaker else text
+            )
 
     scored: list[dict[str, object]] = []
     for job in jobs:

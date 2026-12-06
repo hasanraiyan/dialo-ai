@@ -41,9 +41,7 @@ class OAuthClient(Base):
 
 class OAuthGrant(Base):
     __tablename__ = "oauth_grants"
-    __table_args__ = (
-        Index("ix_oauth_grants_user_client", "user_id", "client_id"),
-    )
+    __table_args__ = (Index("ix_oauth_grants_user_client", "user_id", "client_id"),)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid7)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))

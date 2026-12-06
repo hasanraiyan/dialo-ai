@@ -70,9 +70,7 @@ class DeviceConnectionHub:
         self._connections: dict[UUID, WebSocket] = {}
         self._pending_requests: dict[UUID, dict[str, asyncio.Future[dict[str, object]]]] = {}
 
-    async def register(
-        self, device_id: UUID, ws: WebSocket, *, native_calls: bool = False
-    ) -> None:
+    async def register(self, device_id: UUID, ws: WebSocket, *, native_calls: bool = False) -> None:
         previous = self._connections.get(device_id)
         if previous is not None and previous is not ws:
             try:
@@ -135,9 +133,7 @@ class DeviceConnectionHub:
             self.unregister(device_id, ws)
             return False
 
-    def resolve_request(
-        self, device_id: UUID, request_id: str, payload: dict[str, object]
-    ) -> bool:
+    def resolve_request(self, device_id: UUID, request_id: str, payload: dict[str, object]) -> bool:
         pending = self._pending_requests.get(device_id)
         if not pending:
             return False
@@ -393,7 +389,8 @@ async def record_call_event(
     if job is None:
         return None
     if (job.project_id is not None or job.mode == "native") and job.status in {
-        "cancelled", "expired"
+        "cancelled",
+        "expired",
     }:
         return job
     now = _utcnow()

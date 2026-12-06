@@ -135,18 +135,14 @@ async def run_scheduler_tick(
             stats.marked_uncertain += 1
 
     # 4. Purge expired CallResult rows (24h default retention policy)
-    purge_result = await db.execute(
-        delete(CallResult).where(CallResult.retention_expires_at <= ts)
-    )
+    purge_result = await db.execute(delete(CallResult).where(CallResult.retention_expires_at <= ts))
     stats.purged_results = int(purge_result.rowcount or 0)  # type: ignore[attr-defined]
 
     await db.commit()
 
     # Push newly due jobs to online WebSocket devices after commit
     for job, device in to_push:
-        await hub.send_command(
-            device.id, call_command(job), require_native=job.mode == "native"
-        )
+        await hub.send_command(device.id, call_command(job), require_native=job.mode == "native")
 
     await reap_expired_routes(db, ts)
     await db.commit()

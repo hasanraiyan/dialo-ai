@@ -118,7 +118,8 @@ async def project_calls(project: Project, db: Db) -> list[CallJobStatusOut]:
     jobs = await db.scalars(
         select(CallJob)
         .where(CallJob.project_id == project.id, CallJob.user_id == project.owner_id)
-        .order_by(CallJob.call_id.desc()).limit(50)
+        .order_by(CallJob.call_id.desc())
+        .limit(50)
     )
     return [to_call_job_status(job) for job in jobs]
 

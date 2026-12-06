@@ -291,9 +291,7 @@ async def revoke_token_or_grant(
 ) -> None:
     now = _utcnow()
     if token:
-        row = await db.scalar(
-            select(OAuthToken).where(OAuthToken.token_digest == digest(token))
-        )
+        row = await db.scalar(select(OAuthToken).where(OAuthToken.token_digest == digest(token)))
         if row is not None:
             await db.execute(
                 update(OAuthToken)

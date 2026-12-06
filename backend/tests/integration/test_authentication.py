@@ -497,14 +497,17 @@ async def test_developer_key_voice_api(services, google):
     assert rotated.status_code == 201, rotated.text
     assert (await client.get("/api/v1/devices", headers=headers)).status_code == 401
     new_headers = {"Authorization": f"Bearer {rotated.json()['secret']}"}
-    assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 200
+    res = await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)
+    assert res.status_code == 200
     assert (await client.delete(grant, headers=owner)).status_code == 204
-    assert (await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)).status_code == 404
+    res = await client.get(f"/api/v1/devices/{device_id}", headers=new_headers)
+    assert res.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_sandbox_and_transactional_webhook_delivery(services, google, monkeypatch):
-    from hmac import compare_digest, digest as hmac_digest
+    from hmac import compare_digest
+    from hmac import digest as hmac_digest
     from json import loads
 
     from pydantic import SecretStr
@@ -534,10 +537,9 @@ async def test_sandbox_and_transactional_webhook_delivery(services, google, monk
     )
     device_id = UUID(device.json()["device_id"])
 
-    assert (await client.post(f"{prefix}/sandbox/calls", json={}, headers=outsider)).status_code == 404
-    sandbox = await client.post(
-        f"{prefix}/sandbox/calls", json={"scenario": "busy"}, headers=user
-    )
+    sandbox_404 = await client.post(f"{prefix}/sandbox/calls", json={}, headers=outsider)
+    assert sandbox_404.status_code == 404
+    sandbox = await client.post(f"{prefix}/sandbox/calls", json={"scenario": "busy"}, headers=user)
     assert sandbox.status_code == 201 and sandbox.json()["simulated"] is True
     assert sandbox.json()["status"] == "recipient_busy"
     assert (await client.get(f"{prefix}/calls", headers=user)).json() == []
@@ -557,8 +559,14 @@ async def test_sandbox_and_transactional_webhook_delivery(services, google, monk
         assert registered is not None
         owner_id = registered.user_id
         job = CallJob(
-            call_id=new_uuid7(), user_id=owner_id, device_id=device_id, project_id=project_id,
-            phone_number="+12025550123", mode="native", objective="", status="accepted",
+            call_id=new_uuid7(),
+            user_id=owner_id,
+            device_id=device_id,
+            project_id=project_id,
+            phone_number="+12025550123",
+            mode="native",
+            objective="",
+            status="accepted",
             created_at=datetime.now(UTC),
         )
         db.add(job)

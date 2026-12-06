@@ -85,9 +85,7 @@ def create_app(
         )
         scheduler_task: asyncio.Task[None] | None = None
         if config.environment != "test":
-            scheduler_task = asyncio.create_task(
-                scheduler_loop(database, app.state.gateway_hub)
-            )
+            scheduler_task = asyncio.create_task(scheduler_loop(database, app.state.gateway_hub))
 
         mcp_ready = asyncio.Event()
 

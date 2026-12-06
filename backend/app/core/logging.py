@@ -79,8 +79,7 @@ class JsonFormatter(logging.Formatter):
             if record.msg == "validation_error":
                 data["errors"] = record.__dict__.get("errors")
             elif (
-                record.msg == "http_error"
-                and (detail := record.__dict__.get("detail")) is not None
+                record.msg == "http_error" and (detail := record.__dict__.get("detail")) is not None
             ):
                 data["detail"] = detail
         if is_chat_event or is_live_event or is_image_event:

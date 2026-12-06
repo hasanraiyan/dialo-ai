@@ -81,9 +81,7 @@ async def test_gateway_end_to_end_postgres(gateway_db: Database) -> None:
                 name="Pixel 9 Pro",
                 is_default=True,
                 sims=[
-                    DeviceSimInput(
-                        sim_id="sim_001", carrier="Jio", label="SIM 1", is_default=True
-                    )
+                    DeviceSimInput(sim_id="sim_001", carrier="Jio", label="SIM 1", is_default=True)
                 ],
             ),
         )

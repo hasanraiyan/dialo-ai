@@ -182,7 +182,13 @@ def create_mcp_server(
         user_id, client_id, _, scopes, _ = _auth_context()
         async with get_database().sessions() as db:
             return await tool_list_calls(
-                db, hub, user_id=user_id, client_id=client_id, scopes=scopes, status=status, limit=limit
+                db,
+                hub,
+                user_id=user_id,
+                client_id=client_id,
+                scopes=scopes,
+                status=status,
+                limit=limit,
             )
 
     @mcp.tool(

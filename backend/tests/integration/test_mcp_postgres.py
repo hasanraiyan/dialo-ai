@@ -98,9 +98,7 @@ async def test_mcp_oauth_and_nine_tools_postgres(
                 name="Galaxy S25",
                 is_default=True,
                 sims=[
-                    DeviceSimInput(
-                        sim_id="sim_1", carrier="Jio", label="SIM 1", is_default=True
-                    )
+                    DeviceSimInput(sim_id="sim_1", carrier="Jio", label="SIM 1", is_default=True)
                 ],
             ),
         )
@@ -186,9 +184,7 @@ async def test_mcp_oauth_and_nine_tools_postgres(
         barrier = asyncio.Barrier(2)
         enforce_quota = telephony.enforce_daily_quota
 
-        async def synchronized_quota(
-            db: AsyncSession, user_id: UUID, now: datetime
-        ) -> None:
+        async def synchronized_quota(db: AsyncSession, user_id: UUID, now: datetime) -> None:
             await enforce_quota(db, user_id, now)
             await asyncio.wait_for(barrier.wait(), timeout=5)
 

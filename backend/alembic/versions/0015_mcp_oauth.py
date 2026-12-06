@@ -1,7 +1,6 @@
 """Add MCP OAuth clients, grants, authorization codes, and tokens tables."""
 
 import sqlalchemy as sa
-
 from alembic import op
 
 revision = "0015_mcp_oauth"

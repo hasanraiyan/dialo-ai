@@ -1,7 +1,6 @@
 """Add device execution gateway tables."""
 
 import sqlalchemy as sa
-
 from alembic import op
 
 revision = "0014_device_execution_gateway"
