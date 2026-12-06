@@ -50,10 +50,13 @@ async def resolve_public_endpoint(url: str, *, scheme: str) -> Destination:
         or parsed.port not in (None, 443)
     ):
         raise ValueError(f"Endpoints must use {scheme.upper()} on port 443")
-    async with asyncio.timeout(3):
-        answers = await asyncio.get_running_loop().getaddrinfo(
-            parsed.hostname, 443, type=socket.SOCK_STREAM
-        )
+    try:
+        async with asyncio.timeout(3):
+            answers = await asyncio.get_running_loop().getaddrinfo(
+                parsed.hostname, 443, type=socket.SOCK_STREAM
+            )
+    except (OSError, TimeoutError):
+        raise ValueError("Media endpoint hostname could not be resolved") from None
     addresses = [str(answer[4][0]) for answer in answers]
     if not addresses or any(not _public_ip(address) for address in addresses):
         raise ValueError("Media endpoint resolves to a restricted network")

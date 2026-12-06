@@ -255,7 +255,7 @@ async def create_call(
         await hub.send_command(
             dev.id,
             call_command(job, requires_approval=require_call_approval),
-            require_native=mode == "native",
+            require_native=mode in {"native", "external_media"},
         )
 
     return {
