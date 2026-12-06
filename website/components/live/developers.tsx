@@ -79,45 +79,71 @@ export function Developers() {
   </div>;
 }
 
+function SecretBanner({
+  secret,
+  onDismiss,
+}: {
+  secret: { label: string; value: string };
+  onDismiss: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  return <div role="status" className="space-y-2 rounded-lg border border-primary/30 bg-muted/40 p-4">
+    <p className="font-medium">{secret.label}</p>
+    <p className="text-sm text-muted-foreground">Copy this secret now. It’s shown once.</p>
+    <div className="flex flex-wrap gap-2">
+      <Input aria-label={secret.label} readOnly value={secret.value} className="min-w-0 flex-1 font-mono text-xs"
+        onFocus={(event) => event.currentTarget.select()} />
+      <Button type="button" variant="secondary" onClick={() => {
+        void navigator.clipboard?.writeText(secret.value);
+        setCopied(true);
+      }}>{copied ? "Copied" : "Copy"}</Button>
+      <Button type="button" variant="outline" onClick={onDismiss}>Dismiss</Button>
+    </div>
+  </div>;
+}
+
 function ProjectPanels({ project }: { project: Project }) {
   const { api } = useSession();
   const path = "/projects/" + encodeURIComponent(project.id);
-  const [revision, setRevision] = useState(0);
-  const [secret, setSecret] = useState<{ label: string; value: string }>();
+  const [deviceRevision, setDeviceRevision] = useState(0);
+  const [keyRevision, setKeyRevision] = useState(0);
+  const [webhookRevision, setWebhookRevision] = useState(0);
+  const [keySecret, setKeySecret] = useState<{ label: string; value: string }>();
+  const [webhookSecret, setWebhookSecret] = useState<{ label: string; value: string }>();
   const [sandbox, setSandbox] = useState<Sandbox>();
   const [deliveryEndpoint, setDeliveryEndpoint] = useState("");
-  const action = useAction();
-  const refresh = () => setRevision((value) => value + 1);
-  const submit = (event: FormEvent<HTMLFormElement>, run: (data: FormData) => Promise<void>) => {
+  const deviceAction = useAction();
+  const sandboxAction = useAction();
+  const keyAction = useAction();
+  const webhookAction = useAction();
+  const submit = (
+    event: FormEvent<HTMLFormElement>,
+    action: ReturnType<typeof useAction>,
+    run: (data: FormData) => Promise<void>,
+    onDone: () => void,
+  ) => {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    void action.run(async () => { await run(data); form.reset(); refresh(); });
+    void action.run(async () => { await run(data); form.reset(); onDone(); });
   };
 
   return <div className="space-y-4">
-    {action.error && <p role="alert" className="text-sm text-destructive">{action.error}</p>}
-    {secret && <div role="status" className="space-y-2 rounded-lg border border-primary/30 bg-card p-4">
-      <p className="font-medium">{secret.label}</p>
-      <p className="text-sm text-muted-foreground">Copy this secret now. It’s shown once.</p>
-      <Input aria-label={secret.label} readOnly value={secret.value}
-        onFocus={(event) => event.currentTarget.select()} />
-      <Button variant="outline" onClick={() => setSecret(undefined)}>Dismiss</Button>
-    </div>}
     <div className="grid items-start gap-4 xl:grid-cols-2">
       <Panel title="Devices and SIMs">
-        <Data<Device[]> path="/gateway/devices" revision={revision}>{(devices) =>
-          <Data<Device[]> path={path + "/devices"} revision={revision}>{(granted) =>
+        {deviceAction.error && <p role="alert" className="text-sm text-destructive">{deviceAction.error}</p>}
+        <Data<Device[]> path="/gateway/devices" revision={deviceRevision}>{(devices) =>
+          <Data<Device[]> path={path + "/devices"} revision={deviceRevision}>{(granted) =>
             <RecordTable items={devices} columns={["Android device", "SIMs", "Access"]} rowKey={(item) => item.device_id}
               row={(item) => {
                 const allowed = granted.some((entry) => entry.device_id === item.device_id);
                 return [
                   <span key="device">{item.name}<span className="block text-xs text-muted-foreground">{item.online ? "Online" : "Offline"}</span></span>,
                   item.sims.map((sim) => sim.label || sim.sim_id).join(", ") || "No SIM reported",
-                  <Button key="grant" size="sm" variant="outline" disabled={action.pending}
-                    onClick={() => void action.run(async () => {
+                  <Button key="grant" type="button" size="sm" variant="outline" disabled={deviceAction.pending}
+                    onClick={() => void deviceAction.run(async () => {
                       await api.request(path + "/devices/" + encodeURIComponent(item.device_id), { method: allowed ? "DELETE" : "PUT" });
-                      refresh();
+                      setDeviceRevision((value) => value + 1);
                     })}>{allowed ? "Remove access" : "Grant access"}</Button>,
                 ];
               }} />
@@ -126,16 +152,17 @@ function ProjectPanels({ project }: { project: Project }) {
       </Panel>
       <Panel title="Call sandbox">
         <p className="text-sm text-muted-foreground">Simulate a call lifecycle without dialing a phone.</p>
-        <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => submit(event, async (data) => {
+        {sandboxAction.error && <p role="alert" className="text-sm text-destructive">{sandboxAction.error}</p>}
+        <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => submit(event, sandboxAction, async (data) => {
           setSandbox(await api.request<Sandbox>(path + "/sandbox/calls", {
             method: "POST", body: { scenario: data.get("scenario") },
           }));
-        })}>
+        }, () => {})}>
           <label className="grid gap-1 text-sm">Scenario<select name="scenario" className={selectStyle}>
             <option value="answered">Answered</option><option value="busy">Recipient busy</option>
             <option value="no_answer">No answer</option><option value="failed">Failed</option>
           </select></label>
-          <Button type="submit" disabled={action.pending}>Run simulation</Button>
+          <Button type="submit" disabled={sandboxAction.pending}>Run simulation</Button>
         </form>
         {sandbox && <div role="status">
           <RecordTable items={sandbox.events} columns={["Status", "Elapsed time"]}
@@ -144,20 +171,24 @@ function ProjectPanels({ project }: { project: Project }) {
       </Panel>
     </div>
     <Panel title="API keys">
-      <form className="space-y-3" onSubmit={(event) => submit(event, async (data) => {
-        setSecret(undefined);
+      {keyAction.error && <p role="alert" className="text-sm text-destructive">{keyAction.error}</p>}
+      {keySecret && <SecretBanner secret={keySecret} onDismiss={() => setKeySecret(undefined)} />}
+      <form className="space-y-3" onSubmit={(event) => submit(event, keyAction, async (data) => {
+        const selectedScopes = data.getAll("scopes");
+        if (selectedScopes.length === 0) throw new Error("Select at least one scope.");
+        setKeySecret(undefined);
         const issued = await api.request<{ secret: string }>(path + "/api-keys", {
           method: "POST", body: {
-            name: data.get("name"), scopes: data.getAll("scopes"),
+            name: data.get("name"), scopes: selectedScopes,
             device_id: data.get("device") || null, expires_in_days: Number(data.get("days")),
           },
         });
-        setSecret({ label: "API key", value: issued.secret });
-      })}>
+        setKeySecret({ label: "API key", value: issued.secret });
+      }, () => setKeyRevision((value) => value + 1))}>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1 text-sm">Key name<Input name="name" maxLength={120} required /></label>
           <label className="grid gap-1 text-sm">Expiry in days<Input name="days" type="number" min={1} max={365} defaultValue={90} required /></label>
-          <Data<Device[]> path={path + "/devices"} revision={revision}>{(devices) =>
+          <Data<Device[]> path={path + "/devices"} revision={deviceRevision}>{(devices) =>
             <label className="grid gap-1 text-sm">Device access<select name="device" className={selectStyle}>
               <option value="">All granted devices</option>
               {devices.map((item) => <option key={item.device_id} value={item.device_id}>{item.name}</option>)}
@@ -170,59 +201,69 @@ function ProjectPanels({ project }: { project: Project }) {
             <input type="checkbox" name="scopes" value={scope} defaultChecked={scope === "devices:read"} />{scope}
           </label>)}
         </fieldset>
-        <Button type="submit" disabled={action.pending}>Create key</Button>
+        <Button type="submit" disabled={keyAction.pending}>Create key</Button>
       </form>
-      <Data<ApiKey[]> path={path + "/api-keys"} revision={revision}>{(keys) =>
+      <Data<ApiKey[]> path={path + "/api-keys"} revision={keyRevision}>{(keys) =>
         <RecordTable items={keys} columns={["Key", "Scopes", "Expires", "Actions"]} rowKey={(key) => key.id}
           row={(key) => [
             key.name, key.scopes.join(", "), date(key.expires_at),
             key.revoked_at ? "Revoked" : <div key="actions" className="flex flex-wrap gap-2">
               <Operation label="Rotate key" description="Create a replacement and revoke this key."
                 run={async () => {
-                  setSecret(undefined);
+                  setKeySecret(undefined);
                   const replacement = await api.request<{ secret: string }>(path + "/api-keys/" + key.id + "/rotate", { method: "POST" });
-                  setSecret({ label: "Replacement API key", value: replacement.secret }); refresh();
+                  setKeySecret({ label: "Replacement API key", value: replacement.secret });
+                  setKeyRevision((value) => value + 1);
                 }} />
               <Operation label="Revoke key" destructive description="Requests using this key will lose access."
-                run={async () => { await api.request(path + "/api-keys/" + key.id, { method: "DELETE" }); refresh(); }} />
+                run={async () => {
+                  await api.request(path + "/api-keys/" + key.id, { method: "DELETE" });
+                  setKeyRevision((value) => value + 1);
+                }} />
             </div>,
           ]} />
       }</Data>
     </Panel>
     <Panel title="Signed webhooks">
-      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => submit(event, async (data) => {
-        setSecret(undefined);
+      {webhookAction.error && <p role="alert" className="text-sm text-destructive">{webhookAction.error}</p>}
+      {webhookSecret && <SecretBanner secret={webhookSecret} onDismiss={() => setWebhookSecret(undefined)} />}
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => submit(event, webhookAction, async (data) => {
+        setWebhookSecret(undefined);
         const endpoint = await api.request<{ secret: string }>(path + "/webhooks", {
           method: "POST", body: { url: data.get("url") },
         });
-        setSecret({ label: "Webhook signing secret", value: endpoint.secret });
-      })}>
+        setWebhookSecret({ label: "Webhook signing secret", value: endpoint.secret });
+      }, () => setWebhookRevision((value) => value + 1))}>
         <label className="grid min-w-48 flex-1 gap-1 text-sm">HTTPS endpoint
           <Input name="url" type="url" placeholder="https://example.com/dialo" maxLength={2048} required />
         </label>
-        <Button type="submit" disabled={action.pending}>Add webhook</Button>
+        <Button type="submit" disabled={webhookAction.pending}>Add webhook</Button>
       </form>
-      <Data<Webhook[]> path={path + "/webhooks"} revision={revision}>{(hooks) =>
+      <Data<Webhook[]> path={path + "/webhooks"} revision={webhookRevision}>{(hooks) =>
         <RecordTable items={hooks} columns={["Endpoint", "Status", "Actions"]} rowKey={(hook) => hook.id}
           row={(hook) => [hook.url, hook.disabled_at ? "Disabled" : "Active", <div key="actions" className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => setDeliveryEndpoint(hook.id)}>Deliveries</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => setDeliveryEndpoint(hook.id)}>Deliveries</Button>
             {!hook.disabled_at && <Operation label="Disable webhook" destructive description="Stop sending new events to this endpoint."
-              run={async () => { await api.request(path + "/webhooks/" + hook.id, { method: "DELETE" }); refresh(); }} />}
+              run={async () => {
+                await api.request(path + "/webhooks/" + hook.id, { method: "DELETE" });
+                setWebhookRevision((value) => value + 1);
+              }} />}
           </div>]} />
       }</Data>
-      {deliveryEndpoint && <Data<Delivery[]> path={path + "/webhooks/" + deliveryEndpoint + "/deliveries"} revision={revision}>
+      {deliveryEndpoint && <Data<Delivery[]> path={path + "/webhooks/" + deliveryEndpoint + "/deliveries"} revision={webhookRevision}>
         {(deliveries) => <RecordTable items={deliveries} columns={["Event", "Attempts", "Status", "Action"]} rowKey={(item) => item.id}
           row={(item) => [
             item.event.type ?? "Call event", item.attempts, item.delivered_at ? "Delivered" : item.failed_at ? "Failed" : "Pending",
             item.failed_at ? <Operation key="replay" label="Replay" description="Queue another delivery for this event."
               run={async () => {
-                await api.request(path + "/webhooks/" + deliveryEndpoint + "/deliveries/" + item.id + "/replay", { method: "POST" }); refresh();
+                await api.request(path + "/webhooks/" + deliveryEndpoint + "/deliveries/" + item.id + "/replay", { method: "POST" });
+                setWebhookRevision((value) => value + 1);
               }} /> : null,
           ]} />}
       </Data>}
     </Panel>
     <Panel title="Recent calls">
-      <Data<CallStatus[]> path={path + "/calls"} revision={revision}>{(calls) =>
+      <Data<CallStatus[]> path={path + "/calls"}>{(calls) =>
         <RecordTable items={calls} columns={["Call ID", "Device", "Status", "Connected"]} rowKey={(call) => call.call_id}
           row={(call) => [call.call_id, call.device_id, call.status, `${call.connected_duration_seconds} s`]} />
       }</Data>
