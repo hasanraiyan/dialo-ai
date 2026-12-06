@@ -56,6 +56,17 @@ class RemoteCallArchitectureTest {
     }
 
     @Test
+    fun callManager_isBusy_ignoresLockHeldBySameCall() {
+        CallExecutionLock.release("call_1")
+        CallExecutionLock.release("call_2")
+        assertTrue(CallExecutionLock.tryAcquire("call_1", CallExecutionLock.OwnerType.REMOTE_NATIVE))
+        assertTrue(com.simaigateway.companion.dialer.CallManager.isBusy())
+        assertFalse(com.simaigateway.companion.dialer.CallManager.isBusy(ignoringCallId = "call_1"))
+        assertTrue(com.simaigateway.companion.dialer.CallManager.isBusy(ignoringCallId = "call_2"))
+        CallExecutionLock.release("call_1")
+    }
+
+    @Test
     fun requestAndSnapshot_roundTripJson() {
         val req = RemoteCallRequest(
             callId = "call_019",

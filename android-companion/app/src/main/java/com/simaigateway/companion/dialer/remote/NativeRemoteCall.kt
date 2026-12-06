@@ -46,7 +46,7 @@ internal object NativeRemoteCall {
             val error = notReady(context) ?: when {
                 request.simId.isNotBlank() && sim == null -> "The requested SIM is unavailable."
                 request.isExpired() -> "The call request has expired."
-                CallManager.isBusy() -> "Phone is currently busy."
+                CallManager.isBusy(ignoringCallId = request.callId) -> "Phone is currently busy."
                 else -> null
             }
             if (error != null) {

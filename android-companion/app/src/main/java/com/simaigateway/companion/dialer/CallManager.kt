@@ -62,8 +62,10 @@ object CallManager {
     @Synchronized fun findCallById(callId: String): Call? =
         callList.firstOrNull { callIds[it] == callId }
 
-    @Synchronized fun isBusy(): Boolean =
-        callList.any { it.state != Call.STATE_DISCONNECTED } || CallExecutionLock.isLocked()
+    @Synchronized fun isBusy(ignoringCallId: String? = null): Boolean =
+        callList.any { it.state != Call.STATE_DISCONNECTED } ||
+            (CallExecutionLock.isLocked() &&
+                (ignoringCallId == null || !CallExecutionLock.isLockedBy(ignoringCallId)))
 
     @Synchronized fun currentPhoneStateName(): String {
         val p = primary() ?: return "idle"
