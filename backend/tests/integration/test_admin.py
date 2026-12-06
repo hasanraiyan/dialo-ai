@@ -80,7 +80,7 @@ async def control(schema: Settings, auth_settings: AuthSettings) -> AsyncIterato
             async with database.sessions.begin() as db:
                 user = User(
                     google_issuer="https://accounts.google.com",
-                    google_subject_digest=uuid4().bytes,
+                    google_subject_digest=uuid4().bytes * 2,
                     role=role,
                     created_at=now,
                 )
