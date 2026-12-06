@@ -161,10 +161,12 @@ internal fun SetupScreen(onFinish: () -> Unit) {
                 ) { ctx.tryOpen(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
             }
             item {
-                Step("Pair with this phone", "Tap Pair, then in Wireless debugging choose 'Pair device with pairing code'. Type the 6-digit code into the notification box.",
-                    paired, wireless && wifi && missing.isEmpty(), "Pair",
-                    hint = if (!paired && missing.isNotEmpty()) "Allow permissions first (notifications are needed for the code box)." else null
+                Step("Pair with this phone", "In Wireless debugging, choose 'Pair device with pairing code'. Enter the 6-digit code in Dialo’s pairing notification.",
+                    paired, wireless && wifi && missing.isEmpty(), if (paired) "Pair again" else "Pair",
+                    hint = if (!paired && missing.isNotEmpty()) "Allow permissions first (notifications are needed for the code box)." else null,
+                    busy = starting, showActionWhenDone = !helperUp
                 ) {
+                    helperMsg = null
                     PairingFlow.start(ctx)
                     ctx.tryOpen(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                 }
@@ -212,7 +214,7 @@ private fun Heading(text: String) {
 @Composable
 private fun Step(
     title: String, body: String, done: Boolean, enabled: Boolean, action: String,
-    hint: String? = null, busy: Boolean = false, onClick: () -> Unit
+    hint: String? = null, busy: Boolean = false, showActionWhenDone: Boolean = false, onClick: () -> Unit
 ) {
     val c = LocalDialerColors.current
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = c.card)) {
@@ -226,7 +228,7 @@ private fun Step(
             }
             Text(body, color = c.subtext, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
             if (hint != null) Text(hint, color = MaterialThemeError(), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-            if (!done) {
+            if (!done || showActionWhenDone) {
                 OutlinedButton(onClick = onClick, enabled = enabled && !busy, modifier = Modifier.padding(top = 10.dp)) { Text(action) }
                 if (!enabled) Text("Finish the step above first.", color = c.subtext, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             }

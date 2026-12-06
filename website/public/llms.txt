@@ -1,0 +1,10 @@
+# Dialo Documentation
+
+## Pages
+
+- [Android Setup, SIE & Document RAG](/docs/android): Install the signed APK, grant permissions, pair the PC-free AI Audio Helper, configure Superlinked SIE + Gemini/OpenAI, and use PDF/Word RAG.
+- [Dialo Documentation](/docs): AI-native Android dialer, Superlinked SIE assistant, PDF/Word RAG, OAuth 2.1 MCP server, and TypeScript & Python SDKs.
+- [MCP Server & OAuth 2.1](/docs/mcp): Connect external AI agents (ChatGPT, Claude, custom MCP clients) to your Android phone over OAuth 2.1 and WebSocket RPC.
+- [Dialo SDKs Overview](/docs/sdk): Official server-side TypeScript (@dialoai/sdk) and Python (dialo) clients for the Dialo Voice API.
+- [Python SDK (dialo)](/docs/sdk/python): Sync (Dialo) and Async (AsyncDialo) Python clients with Pydantic models and webhook signature verification.
+- [TypeScript SDK (@dialoai/sdk)](/docs/sdk/typescript): Typed Node.js client for devices, calls, cursor pagination, polling, and structured error handling.

@@ -1,0 +1,32 @@
+---
+title: Dialo SDKs Overview
+description: Official server-side TypeScript (@dialoai/sdk) and Python (dialo) clients for the Dialo Voice API.
+---
+
+Dialo provides official typed SDKs for server-side **TypeScript / JavaScript** (`@dialoai/sdk`) and **Python** (`dialo`).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
+```bash
+npm install @dialoai/sdk
+```
+Targets **Node.js 20.3+**. Exported from `D:\dialo\sdk\typescript`.
+</Tab>
+<Tab value="Python">
+```bash
+python -m pip install ./sdk/python
+```
+Targets **Python 3.11+**. Includes both sync `Dialo` and async `AsyncDialo` clients, Pydantic models, and `verify_webhook`.
+</Tab>
+</Tabs>
+
+## Authentication & Base URL
+
+- Pass your scoped developer API key (`DIALO_API_KEY`) strictly on your server.
+- Pass `baseUrl` / `base_url` as your HTTPS server origin (or loopback `http://localhost` / `http://127.0.0.1` in local development). The SDK appends `/api/v1/...` automatically.
+
+## Reliability Guarantees
+
+- **Idempotent Call Creation:** `calls.create()` automatically generates a UUID `Idempotency-Key` header if you do not supply one, and retries safely on `429`, `502`, `503`, `504`, or transient network errors.
+- **Non-Retryable Control Calls:** `calls.cancel()` and `calls.hangup()` send a single request and surface structured `DialoApiError` responses immediately.
+- **Timeouts & Cancellation:** Every request enforces a timeout (default `10,000 ms` in TypeScript) and supports `AbortSignal`.

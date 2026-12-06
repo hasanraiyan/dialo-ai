@@ -1,0 +1,82 @@
+---
+title: TypeScript SDK (@dialoai/sdk)
+description: Typed Node.js client for devices, calls, cursor pagination, polling, and structured error handling.
+---
+
+## Installation
+
+```bash
+npm install @dialoai/sdk
+```
+
+Requires **Node.js 20.3.0** or later.
+
+## Initialization
+
+```ts
+import { Dialo, DialoApiError, DialoTimeoutError } from "@dialoai/sdk";
+
+const dialo = new Dialo({
+  apiKey: process.env.DIALO_API_KEY!,
+  baseUrl: process.env.DIALO_API_ORIGIN!,
+  timeoutMs: 10_000, // optional (1..2,147,483,647 ms)
+  maxRetries: 2,     // optional (0..5)
+});
+```
+
+## Quickstart
+
+```ts
+const [device] = await dialo.devices.list();
+if (!device) throw new Error("No device granted to this key");
+
+const call = await dialo.calls.create(
+  {
+    to: "+9198XXXXXXXX",
+    device_id: device.device_id,
+    mode: "native",
+  },
+  { idempotencyKey: "appointment-123" },
+);
+
+const completed = await dialo.calls.wait(call.id, {
+  timeoutMs: 300_000,
+  pollIntervalMs: 1_000,
+});
+console.log(completed.status);
+```
+
+## Devices API (`dialo.devices`)
+
+- `dialo.devices.list(options?)` — List all authorized devices (`Device[]`).
+- `dialo.devices.get(deviceId, options?)` — Get details for one device.
+- `dialo.devices.status(deviceId, options?)` — Get live online/call status.
+- `dialo.devices.capabilities(deviceId, options?)` — Inspect device capabilities.
+- `dialo.devices.sims(deviceId, options?)` — List SIM cards on the device.
+
+## Calls API (`dialo.calls`)
+
+- `dialo.calls.create(input, { idempotencyKey?, signal? })` — Place a call. Auto-generates `Idempotency-Key` if omitted.
+- `dialo.calls.get(callId, options?)` — Fetch a call snapshot (`Call`).
+- `dialo.calls.list({ before?, limit?, signal? })` — Fetch one cursor page (`CallPage`).
+- `dialo.calls.iterate({ before?, limit?, signal? })` — `AsyncGenerator<Call>` walking all accessible pages.
+- `dialo.calls.events(callId, { after?, limit?, signal? })` — Fetch lifecycle events (`CallEvent[]`).
+- `dialo.calls.cancel(callId, options?)` — Cancel a queued/scheduled call (single attempt).
+- `dialo.calls.hangup(callId, options?)` — Hang up an active call (single attempt).
+- `dialo.calls.wait(callId, { timeoutMs?, pollIntervalMs?, signal? })` — Poll until `call.terminal` is `true`.
+
+## Error Handling
+
+```ts
+try {
+  await dialo.calls.hangup(call.id);
+} catch (err) {
+  if (err instanceof DialoTimeoutError) {
+    console.error("Request or wait() timed out");
+  } else if (err instanceof DialoApiError) {
+    console.error(err.status, err.code, err.requestId, err.message);
+  } else {
+    throw err;
+  }
+}
+```
