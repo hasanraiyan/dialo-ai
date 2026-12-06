@@ -63,7 +63,7 @@ export function Developers() {
         });
       }}>
         <label className="space-y-1 text-sm">Project name<Input name="name" required maxLength={120} /></label>
-        <Button disabled={action.pending}>Create project</Button>
+        <Button type="submit" disabled={action.pending}>Create project</Button>
       </form>
       {action.error && <p role="alert" className="text-sm text-destructive">{action.error}</p>}
       {selected ? <label className="flex flex-wrap items-center gap-2 text-sm">Active project
@@ -135,7 +135,7 @@ function ProjectPanels({ project }: { project: Project }) {
             <option value="answered">Answered</option><option value="busy">Recipient busy</option>
             <option value="no_answer">No answer</option><option value="failed">Failed</option>
           </select></label>
-          <Button disabled={action.pending}>Run simulation</Button>
+          <Button type="submit" disabled={action.pending}>Run simulation</Button>
         </form>
         {sandbox && <div role="status">
           <RecordTable items={sandbox.events} columns={["Status", "Elapsed time"]}
@@ -170,7 +170,7 @@ function ProjectPanels({ project }: { project: Project }) {
             <input type="checkbox" name="scopes" value={scope} defaultChecked={scope === "devices:read"} />{scope}
           </label>)}
         </fieldset>
-        <Button disabled={action.pending}>Create key</Button>
+        <Button type="submit" disabled={action.pending}>Create key</Button>
       </form>
       <Data<ApiKey[]> path={path + "/api-keys"} revision={revision}>{(keys) =>
         <RecordTable items={keys} columns={["Key", "Scopes", "Expires", "Actions"]} rowKey={(key) => key.id}
@@ -200,7 +200,7 @@ function ProjectPanels({ project }: { project: Project }) {
         <label className="grid min-w-48 flex-1 gap-1 text-sm">HTTPS endpoint
           <Input name="url" type="url" placeholder="https://example.com/dialo" maxLength={2048} required />
         </label>
-        <Button disabled={action.pending}>Add webhook</Button>
+        <Button type="submit" disabled={action.pending}>Add webhook</Button>
       </form>
       <Data<Webhook[]> path={path + "/webhooks"} revision={revision}>{(hooks) =>
         <RecordTable items={hooks} columns={["Endpoint", "Status", "Actions"]} rowKey={(hook) => hook.id}
