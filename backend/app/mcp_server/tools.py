@@ -160,8 +160,9 @@ async def tool_get_call_result(
     resp = await _request_connected_device(
         db, hub, user_id, {"type": "get_call_result", "call_id": call_id}
     )
-    if resp and isinstance(resp.get("result"), dict):
-        return resp["result"]
+    raw_result = resp.get("result") if resp else None
+    if isinstance(raw_result, dict):
+        return {str(k): v for k, v in raw_result.items()}
     job = await db.scalar(
         select(CallJob).where(
             CallJob.call_id == UUID(call_id),
@@ -218,8 +219,9 @@ async def tool_get_call_transcript(
             "limit": limit,
         },
     )
-    if resp and isinstance(resp.get("data"), dict):
-        return resp["data"]
+    raw_data = resp.get("data") if resp else None
+    if isinstance(raw_data, dict):
+        return {str(k): v for k, v in raw_data.items()}
     job = await db.scalar(
         select(CallJob).where(
             CallJob.call_id == UUID(call_id),
@@ -279,8 +281,9 @@ async def tool_list_calls(
         resp = await _request_connected_device(
             db, hub, user_id, {"type": "list_calls", "limit": clamped}
         )
-        if resp and isinstance(resp.get("calls"), list):
-            return {"source": "device", "calls": resp["calls"][:clamped]}
+        raw_calls = resp.get("calls") if resp else None
+        if isinstance(raw_calls, list):
+            return {"source": "device", "calls": raw_calls[:clamped]}
     stmt = (
         select(CallJob)
         .where(
@@ -353,12 +356,13 @@ async def tool_search_call_history(
             {"type": "search_call_history", "query": clean, "limit": clamped},
             timeout_seconds=8.0,
         )
-        if resp and resp.get("ok") and isinstance(resp.get("hits"), list):
+        raw_hits = resp.get("hits") if resp and resp.get("ok") else None
+        if isinstance(raw_hits, list):
             return {
                 "source": "device_semantic_index",
                 "device_id": str(dev.id),
                 "query": clean,
-                "hits": resp["hits"][:clamped],
+                "hits": raw_hits[:clamped],
             }
 
     # 2. Fallback: keyword search over cloud CallJob + CallResult + CallEvent transcripts
@@ -399,7 +403,7 @@ async def tool_search_call_history(
                 f"{speaker}: {text}" if speaker else text
             )
 
-    scored: list[dict[str, object]] = []
+    scored_pairs: list[tuple[float, dict[str, object]]] = []
     for job in jobs:
         res = result_by_id.get(job.call_id)
         candidates: list[tuple[str, str]] = [
@@ -420,21 +424,24 @@ async def tool_search_call_history(
                 best_kind = kind
                 best_excerpt = text[:280]
         if best_score > 0.0:
-            scored.append(
-                {
-                    "call_id": str(job.call_id),
-                    "phone_number": job.phone_number,
-                    "timestamp": job.created_at.isoformat(),
-                    "kind": best_kind,
-                    "excerpt": best_excerpt,
-                    "score": round(best_score, 4),
-                    "semantic": False,
-                }
+            scored_pairs.append(
+                (
+                    best_score,
+                    {
+                        "call_id": str(job.call_id),
+                        "phone_number": job.phone_number,
+                        "timestamp": job.created_at.isoformat(),
+                        "kind": best_kind,
+                        "excerpt": best_excerpt,
+                        "score": round(best_score, 4),
+                        "semantic": False,
+                    },
+                )
             )
 
-    scored.sort(key=lambda h: float(h["score"]), reverse=True)
+    scored_pairs.sort(key=lambda item: item[0], reverse=True)
     return {
         "source": "cloud_keyword_fallback",
         "query": clean,
-        "hits": scored[:clamped],
+        "hits": [item[1] for item in scored_pairs[:clamped]],
     }

@@ -49,8 +49,14 @@ const nextConfig: NextConfig = {
 };
 
 export default function configure(phase: string) {
-  if (phase === PHASE_PRODUCTION_BUILD && !process.argv.includes("typegen")) {
-    if (process.env.NEXT_PUBLIC_DATA_MODE !== "api") throw new Error("Production requires NEXT_PUBLIC_DATA_MODE=api.");
+  if (
+    phase === PHASE_PRODUCTION_BUILD &&
+    !process.argv.includes("typegen") &&
+    process.env.VERCEL_ENV !== "preview"
+  ) {
+    if (process.env.NEXT_PUBLIC_DATA_MODE !== "api") {
+      throw new Error("Production requires NEXT_PUBLIC_DATA_MODE=api.");
+    }
     liveConfiguration(process.env);
   }
   return withMDX(nextConfig);
