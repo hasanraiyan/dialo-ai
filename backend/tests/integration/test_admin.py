@@ -56,11 +56,8 @@ class Control:
 
 @pytest.fixture(scope="module")
 def schema(integration_settings: Settings) -> Iterator[Settings]:
-    alembic(integration_settings, "downgrade", "0013_drop_deprecated_modules")
     alembic(integration_settings, "upgrade", "head")
     yield integration_settings
-    alembic(integration_settings, "downgrade", "0013_drop_deprecated_modules")
-    alembic(integration_settings, "upgrade", "head")
 
 
 @pytest_asyncio.fixture

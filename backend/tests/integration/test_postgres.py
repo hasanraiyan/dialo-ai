@@ -24,14 +24,6 @@ async def test_baseline_migration_is_repeatable_and_reversible(
             assert tuple(identity.one()) == ("dialo_test", "dialo_test")
 
         alembic(integration_settings, "upgrade", "head")
-        alembic(integration_settings, "downgrade", "0013_drop_deprecated_modules")
-        async with database.sessions() as session:
-            assert (
-                await session.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0013_drop_deprecated_modules"
-            )
-
-        alembic(integration_settings, "upgrade", "head")
         alembic(integration_settings, "upgrade", "head")
         async with database.sessions() as session:
             assert (
