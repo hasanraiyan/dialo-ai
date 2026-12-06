@@ -4,7 +4,7 @@ This package targets Node.js 20.3 or later. Use a scoped developer API key from
 the Dialo account. Keep the key on your server.
 
 ```ts
-import { Dialo } from "@dialo/sdk";
+import { Dialo } from "@dialoai/sdk";
 
 const dialo = new Dialo({
   apiKey: process.env.DIALO_API_KEY!,
